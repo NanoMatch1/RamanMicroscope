@@ -563,7 +563,10 @@ def test_spectrometer_wavelength_lands_on_target_pixel():
     microscope = get_interface().microscope
     target_pixel = microscope.config['spectrometer_target_pixel']
     run_command('st 800')
-    nm_per_triax_step = microscope.calibration_service.wavelength_axis_model.triax_to_wavelength_coefficients[0]
+    model = microscope.calibration_service.wavelength_axis_model
+    steps = microscope.spectrometer_position
+    # one TRIAX step in nm, here: the master's polynomial is not linear, so not its first coefficient
+    nm_per_triax_step = abs(model.triax_wavelength(steps + 1) - model.triax_wavelength(steps))
     assert abs(microscope.wavelength_axis[target_pixel] - 800.0) <= nm_per_triax_step
 
 
@@ -846,6 +849,34 @@ def test_wavelength_axis_fit_refuses_without_line_walks():
     assert run_command('speccalfit') is None
 
 
+SIMULATED_TRUTH_OFFSET_NM = -1.9   # the simulated lamp's axis against the calibration in use
+
+
+@contextlib.contextmanager
+def simulated_lamp_offset_from_master_in_use(microscope, offset_nm=SIMULATED_TRUTH_OFFSET_NM):
+    """Simulate mode: the line lamp's true axis is the master in use shifted by offset_nm.
+
+    default_true_model() is fixed, so after a new master it can sit several nm from the
+    calibration in use; a test that compares the two then measures the masters, not the walk.
+    The lamp is rebuilt on entry and dropped on exit, so other tests get the default lamp."""
+    import dataclasses
+    import microscope as microscope_module
+    master_model = microscope.calibration_service.wavelength_axis_model
+    coefficients = list(master_model.triax_to_wavelength_coefficients)
+    coefficients[-1] += offset_nm
+    shifted_truth = dataclasses.replace(master_model,
+                                        triax_to_wavelength_coefficients=coefficients,
+                                        metadata={'note': 'simulated truth: master in use, shifted'})
+    original_true_model = microscope_module.default_true_model
+    microscope_module.default_true_model = lambda: shifted_truth
+    microscope.simulated_line_lamp = None
+    try:
+        yield
+    finally:
+        microscope_module.default_true_model = original_true_model
+        microscope.simulated_line_lamp = None
+
+
 def test_speccalexport_writes_observed_vs_expected_csv():
     """'speccalexport' after a walk writes a CSV whose observed values track the expected ones."""
     import csv
@@ -853,7 +884,8 @@ def test_speccalexport_writes_observed_vs_expected_csv():
     microscope = get_interface().microscope
     original_directory = microscope.calibration_fit_report_directory
     original_line_walk_directory = microscope.line_walk_directory
-    with tempfile.TemporaryDirectory() as temporary_directory:
+    with tempfile.TemporaryDirectory() as temporary_directory, \
+            simulated_lamp_offset_from_master_in_use(microscope):
         microscope.calibration_fit_report_directory = temporary_directory
         microscope.line_walk_directory = os.path.join(temporary_directory, 'walks')
         try:
