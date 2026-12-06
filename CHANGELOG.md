@@ -1,5 +1,5 @@
 # Changelog
-
+ 
 This file tracks functionally significant changes to the Raman microscope
 control software. It does not track calibration data regeneration, log
 churn, or other non-functional file noise — see git history for that.
