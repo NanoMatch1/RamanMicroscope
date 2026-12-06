@@ -330,9 +330,50 @@ def test_simulated_session_recovers_the_true_calibration(workspace):
         assert summary.slope_nm_per_step == pytest.approx(
             np.polyval(np.polyder(bench.true_g1_to_edge_nm), summary.master_count), abs=0.005)
         assert abs(summary.band_rows_per_g1_step) < 0.1
-    assert abs(session_analysis.single_steps.offset_from_walk_nm) < 0.03
+    assert len(session_analysis.single_step_runs) == 1
+    assert abs(session_analysis.single_step_runs[0].offset_from_walk_nm) < 0.03
     assert session_analysis.repeatability.spread_nm('triax') < 0.03
     assert FAIL not in verdicts(run_edge_checks(session_analysis)).values()
+
+
+def test_two_single_step_runs_are_analysed_separately(workspace):
+    """Known answer: two single-step runs in one session share frame names; between them the
+    bench edge moves by a planted 0.30 nm. Each run must come back on its own, at the true
+    step size with no scatter, the second 0.30 nm off the walk; pooled by name they would
+    interleave into a 0.15 nm sawtooth."""
+    planted_shift_nm = 0.30
+    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    master = load_master()
+    player = RunFilePlayer(bench, workspace['data'], workspace['logs'], master)
+    pair_at = lambda centre: run_files.GratingPair(run_files.g2_steps_per_g1_step(master, centre))
+    step_lines = run_files.single_step_lines(800, CHIP_PLACEMENT, pair_at(800),
+                                             half_range_steps=4, reverse_steps=2)
+    logs = [player.play(run_files.edge_walk_lines((760, 800, 840), CHIP_PLACEMENT, pair_at,
+                                                  exposure_seconds=1.0), 'walk.txt'),
+            player.play(step_lines, 'steps_first.txt')]
+    shifted = list(bench.true_g1_to_edge_nm)
+    shifted[-1] += planted_shift_nm
+    bench.true_g1_to_edge_nm = tuple(shifted)
+    logs.append(player.play(step_lines, 'steps_second.txt'))
+
+    session_analysis = analyse(workspace, logs)
+    runs = session_analysis.single_step_runs
+    assert [run.run_log_name for run in runs] == ['steps_first.txt', 'steps_second.txt']
+    for run in runs:
+        true_slope = np.polyval(np.polyder(bench.true_g1_to_edge_nm),
+                                np.polyval(master['manual_g1']['wl_to_g1'], 800))
+        assert run.slope_nm_per_step == pytest.approx(true_slope, abs=0.01)
+        assert run.residual_rms_nm < 0.03
+        assert len(run.step_sizes_nm) == 8 and len(run.reverse_offsets_nm) == 2
+    assert abs(runs[0].offset_from_walk_nm) < 0.03
+    assert runs[1].offset_from_walk_nm == pytest.approx(planted_shift_nm, abs=0.03)
+
+    results = {result.name: result for result in run_edge_checks(session_analysis)}
+    assert results['single steps'].summary.count('nm/step') == 2
+    assert results['between runs'].summary.count('single steps (run at') == 2
+    from filter_calibration.plots import plot_steps_and_repeatability
+    assert plot_steps_and_repeatability(session_analysis,
+                                        os.path.join(workspace['reports'], 'steps.png'))
 
 
 def test_grating_step_axis_converts_nm_at_the_fit_slope():

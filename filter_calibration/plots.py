@@ -30,6 +30,7 @@ from .frame_names import EDGE_WALK
 
 RUN_COLOURS = {'edge walk': '#1f77b4', 'single steps': '#ff7f0e', 'repeatability': '#2ca02c'}
 MASTER_COLOUR = '#7f7f7f'
+SINGLE_STEP_RUN_COLOURS = ('#ff7f0e', '#8c564b', '#9467bd', '#e377c2')   # one per run
 VISIT_COLOURS = {'start': '#7f7f7f', 'still': '#1f77b4', 'triax': '#d62728', 'gratings': '#2ca02c'}
 GRID_STYLE = {'color': '#e5e5e5', 'linewidth': 0.6}
 CALIBRATED_GRATING = 'g1'   # the grating whose counts the edge is fitted against
@@ -212,34 +213,36 @@ def plot_edge_fits(session_analysis, path):
 
 
 def plot_steps_and_repeatability(session_analysis, path):
-    steps = session_analysis.single_steps
+    step_runs = session_analysis.single_step_runs
     repeatability = session_analysis.repeatability
     references = session_analysis.axis_references
-    if steps is None and repeatability is None and not references:
+    if not step_runs and repeatability is None and not references:
         return False
     figure = Figure(figsize=(12, 9))
     residual_axes, size_axes, visit_axes, axis_axes = figure.subplots(2, 2).ravel()
-    if steps is not None:
-        step_frames = sorted((frame for frame in session_analysis.frames_of_kind('single_step')
-                              if frame.edge is not None),
-                             key=lambda frame: frame.record.frame_name.sequence)
-        offsets = np.array([frame.record.frame_name.g1_offset_steps for frame in step_frames])
-        edges = np.array([frame.corrected_edge_nm for frame in step_frames])
-        turn = int(np.argmax(offsets))
+    bar_width = 0.8 / max(len(step_runs), 1)
+    for run_number, steps in enumerate(step_runs):
+        colour = SINGLE_STEP_RUN_COLOURS[run_number % len(SINGLE_STEP_RUN_COLOURS)]
+        run_label = f' ({steps.label})' if len(step_runs) > 1 else ''
+        offsets, edges = np.array(steps.g1_offsets), np.array(steps.edges_nm)
+        turn = steps.turn_index
         line = np.polyfit(offsets[:turn + 1], edges[:turn + 1], 1)
         way_up = slice(0, turn + 1)
         residual_axes.plot(offsets[way_up], edges[way_up] - np.polyval(line, offsets[way_up]),
-                           'o-', markersize=3, color=RUN_COLOURS['single steps'], label='way up')
+                           'o-', markersize=3, color=colour, label=f'way up{run_label}')
         residual_axes.plot(offsets[turn:], edges[turn:] - np.polyval(line, offsets[turn:]), 's--',
-                           markersize=4, color='#8c564b', label='way back down')
+                           markersize=4, color=colour, alpha=0.6,
+                           label=f'way back down{run_label}')
+        step_numbers = np.arange(1, len(steps.step_sizes_nm) + 1)
+        size_axes.bar(step_numbers + (run_number - (len(step_runs) - 1) / 2) * bar_width,
+                      np.abs(steps.step_sizes_nm), bar_width, color=colour)
+        size_axes.axhline(abs(steps.slope_nm_per_step), color=colour, linewidth=0.8,
+                          label=f'fitted {abs(steps.slope_nm_per_step):.3f} nm/step{run_label}')
+    if step_runs:
         residual_axes.axhline(0, color='black', linewidth=0.8)
         residual_axes.legend(frameon=False, fontsize=8)
-        size_axes.bar(np.arange(1, len(steps.step_sizes_nm) + 1), np.abs(steps.step_sizes_nm),
-                      color=RUN_COLOURS['single steps'])
-        size_axes.axhline(abs(steps.slope_nm_per_step), color='black', linewidth=0.8,
-                          label=f'fitted {abs(steps.slope_nm_per_step):.3f} nm/step')
         size_axes.legend(frameon=False, fontsize=8)
-    if steps is None:
+    if not step_runs:
         _mark_empty(residual_axes, 'no single-step run in this session')
         _mark_empty(size_axes, 'no single-step run in this session')
     residual_axes.set_xlabel('g1 offset (steps)')

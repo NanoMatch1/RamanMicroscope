@@ -12,6 +12,16 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Single-step runs analysed per run log (2026-12-06)
+
+Branch `feature/calibration-repeat-and-docs`. DECISIONS §4; notebook RAM-F10s.
+
+- A session with two single-step runs (2026-12-04) had their frames pooled by name, which
+  interleaved them: slope, step sizes, residual, backlash and the step plot were wrong. Each run
+  log's single steps are now analysed on their own and reported, gated and plotted per run.
+- `SessionAnalysis.single_steps` (one result) is now `single_step_runs` (a list, in time order);
+  `results.json` holds `single_step_runs`. Sessions with one run give the same numbers as before.
+
 ## Edge fit: model and fit restored, first-rise search kept (2026-11-25, later)
 
 Branch `feature/calibration-repeat-and-docs`. Checked on the real edge walks of 2026-11-18,

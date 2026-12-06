@@ -1194,7 +1194,7 @@ def test_stage1_edge_calibration_workflow_recovers_the_simulated_bench():
         assert abs(fit(count) - bench.true_edge_nm(count)) < 0.05, count
     for summary in session_analysis.centres:
         assert abs(summary.axis_correction_nm + bench.axis_error_nm(summary.triax_steps)) < 0.02
-    assert abs(session_analysis.single_steps.offset_from_walk_nm) < 0.05
+    assert abs(session_analysis.single_step_runs[0].offset_from_walk_nm) < 0.05
     assert session_analysis.repeatability.spread_nm('triax') < 0.05
     results = {result.name: result.verdict for result in run_edge_checks(session_analysis)}
     assert 'FAIL' not in results.values(), results

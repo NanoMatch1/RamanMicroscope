@@ -109,7 +109,7 @@ def results_dictionary(session_analysis, check_results, provenance_record, appli
         'proposed_master_entries': _plain(session_analysis.proposed),
         'master_entries_in_use': _plain(session_analysis.master),
         'centres': [_plain(summary) for summary in session_analysis.centres],
-        'single_steps': _plain(session_analysis.single_steps),
+        'single_step_runs': _plain(session_analysis.single_step_runs),
         'repeatability': _plain(session_analysis.repeatability),
         'axis_references': reference_rows,
         'frames': frame_rows(session_analysis),
@@ -173,10 +173,10 @@ def report_lines(session_analysis, check_results, provenance_record, applied=Non
             f'{_optional(summary.master_count, ".1f"):>9s}  '
             f'{_optional(summary.edge_at_master_count_nm, ".2f"):>10s}  {shift}')
 
-    steps = session_analysis.single_steps
-    if steps is not None:
+    for steps in session_analysis.single_step_runs:
         sizes = np.abs(steps.step_sizes_nm)
-        lines += ['', f'single steps at {steps.centre_nm} nm: '
+        lines += ['', f'single steps at {steps.centre_nm} nm, {steps.label} '
+                      f'({steps.run_log_name}): '
                       f'{steps.slope_nm_per_step:+.4f} nm/step, residual '
                       f'{steps.residual_rms_nm:.3f} nm rms (max {steps.residual_max_nm:.3f});'
                       f' step sizes mean {np.mean(sizes):.3f}, std {np.std(sizes):.3f}, '

@@ -240,22 +240,32 @@ def check_edge_width(session_analysis, limits):
 
 @edge_calibration_check('single steps')
 def check_single_steps(session_analysis, limits):
-    steps = session_analysis.single_steps
-    if steps is None:
+    """Each single-step run on its own: every step near the mean size, backlash under the limit.
+    Warns if any run does."""
+    runs = session_analysis.single_step_runs
+    if not runs:
         return None
-    sizes = np.abs(steps.step_sizes_nm)
-    mean_size = float(np.mean(sizes))
-    low, high = (fraction * mean_size for fraction in limits.step_size_fraction_range)
-    odd = [index for index, size in enumerate(sizes) if not low <= size <= high]
-    backlash = steps.backlash_steps
-    summary = (f'{steps.slope_nm_per_step:+.4f} nm/step, residual {steps.residual_rms_nm:.3f} '
-               f'nm rms; steps {sizes.min():.2f}-{sizes.max():.2f} nm (mean {mean_size:.2f})'
-               + (f'; backlash {backlash:.2f} steps' if backlash is not None else ''))
-    if not odd and (backlash is None or backlash <= limits.backlash_warn_steps):
-        return CheckResult('single steps', PASS, summary)
+    summaries, details, warned = [], [], False
+    for run in runs:
+        sizes = np.abs(run.step_sizes_nm)
+        mean_size = float(np.mean(sizes))
+        low, high = (fraction * mean_size for fraction in limits.step_size_fraction_range)
+        odd = [index for index, size in enumerate(sizes) if not low <= size <= high]
+        backlash = run.backlash_steps
+        prefix = f'{run.label}: ' if len(runs) > 1 else ''
+        summaries.append(
+            f'{prefix}{run.slope_nm_per_step:+.4f} nm/step, residual {run.residual_rms_nm:.3f} '
+            f'nm rms; steps {sizes.min():.2f}-{sizes.max():.2f} nm (mean {mean_size:.2f})'
+            + (f'; backlash {backlash:.2f} steps' if backlash is not None else ''))
+        if odd:
+            details.append(f'{prefix}steps outside {low:.2f}-{high:.2f} nm: numbers {odd}')
+        warned = warned or bool(odd) or (backlash is not None and
+                                         backlash > limits.backlash_warn_steps)
+    summary = ' | '.join(summaries)
+    if not warned:
+        return CheckResult('single steps', PASS, summary, details)
     return CheckResult(
-        'single steps', WARN, summary,
-        [f'steps outside {low:.2f}-{high:.2f} nm: numbers {odd}'] if odd else [],
+        'single steps', WARN, summary, details,
         likely_causes=['a step that did not move (lost) or moved twice',
                        'backlash above one step: a loose belt or coupling'],
         what_to_try=['repeat the single-step run; check the belt tension'])
@@ -289,9 +299,11 @@ def check_repeatability(session_analysis, limits):
 @edge_calibration_check('between runs')
 def check_between_runs(session_analysis, limits):
     offsets = []
-    if session_analysis.single_steps is not None and \
-            session_analysis.single_steps.offset_from_walk_nm is not None:
-        offsets.append(('single steps', session_analysis.single_steps.offset_from_walk_nm))
+    runs = session_analysis.single_step_runs
+    for run in runs:
+        if run.offset_from_walk_nm is not None:
+            offsets.append((f'single steps ({run.label})' if len(runs) > 1 else 'single steps',
+                            run.offset_from_walk_nm))
     if session_analysis.repeatability is not None and \
             session_analysis.repeatability.offset_from_walk_nm is not None:
         offsets.append(('repeatability', session_analysis.repeatability.offset_from_walk_nm))

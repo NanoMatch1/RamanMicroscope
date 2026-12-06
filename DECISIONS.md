@@ -50,3 +50,27 @@ original guess. It is right on clean frames and wrong whenever anything red of t
 steeper (RAM-F9).
 
 **Where:** `filter_calibration/edge_fit.py` (`rise_scores`, `first_rise_pixel`).
+
+## §4 Single-step runs are analysed one run log at a time
+
+(§3 is taken by the open `feature/manual-edge-review` branch.)
+
+**Decision:** `single_step_statistics` groups the single-step frames by the run log they were
+acquired under and analyses each group on its own: its own way-up line, step sizes, backlash and
+offset from the walk. The report, the gate and the plot show every run; the gate warns if any
+run does.
+
+**Why:** every single-step run writes the same frame names (`s1step_t800_nNN_...`), so two runs
+in one session cannot be told apart by name. Pooled and sorted by sequence number, their frames
+interleave: a run 0.3 nm off the other reads as a drive jumping back and forth every step, and
+the slope, step sizes, residual and backlash are all wrong (2026-12-04 session, RAM-F10s). A
+second run is a sensible repeatability check, so the analysis must allow it.
+
+**Rejected alternatives:** splitting runs where the sequence number drops back (works for
+complete runs, but a run stopped and restarted under the same log would be cut wrongly, and the
+run log is already the unit the bench works in); keeping one single-step run per session as a
+procedure rule (it hides a useful check, and nothing would stop a second run being pooled).
+
+**Where:** `filter_calibration/analysis.py` (`single_step_statistics`, `SingleStepStatistics`),
+`calibration_checks.py` (`check_single_steps`, `check_between_runs`), `report.py`, `plots.py`
+(`plot_steps_and_repeatability`).

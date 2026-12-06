@@ -19,6 +19,7 @@ taken at the same TRIAX position, when the session has one (axis_reference.py).
 Frames are loaded through `frame_loader`, so tests can hand in frames without files.
 """
 
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -95,19 +96,35 @@ class CentreSummary:
 
 @dataclass
 class SingleStepStatistics:
+    """One single-step run (one run log): g1 one step at a time up, then back down.
+
+    A session can hold more than one run, and the runs share frame names, so each run is
+    analysed on its own; pooled, their frames would interleave and look like a drive that
+    jumps back and forth."""
     centre_nm: int
+    run_log_name: str                   # the run log the frames came from
+    started_at: str                     # time of its first frame
     slope_nm_per_step: float
     residual_rms_nm: float
     residual_max_nm: float
     step_sizes_nm: list
     reverse_offsets_nm: list            # way back down, minus the way-up line
     offset_from_walk_nm: float          # mean way-up residual against the walk's calibration
+    g1_offsets: list                    # every frame in order, way up then way back down
+    edges_nm: list
+    turn_index: int                     # the last way-up frame
 
     @property
     def backlash_steps(self):
         if not self.reverse_offsets_nm:
             return None
         return float(np.mean(np.abs(self.reverse_offsets_nm)) / abs(self.slope_nm_per_step))
+
+    @property
+    def label(self):
+        """Short name for reports and plots: the run's start time."""
+        return f'run at {self.started_at[11:16]}' if len(self.started_at) >= 16 \
+            else self.run_log_name
 
 
 @dataclass
@@ -144,7 +161,7 @@ class SessionAnalysis:
     axis_references: dict = field(default_factory=dict)     # centre -> AxisReference
     calibration: PolynomialFit = None
     centres: list = field(default_factory=list)     # CentreSummary
-    single_steps: SingleStepStatistics = None
+    single_step_runs: list = field(default_factory=list)  # SingleStepStatistics, by time
     repeatability: RepeatabilityStatistics = None
     proposed: ProposedCalibration = None
     master: dict = field(default_factory=dict)      # the master's manual_g1 and manual_g2
@@ -331,31 +348,43 @@ def summarise_centres(session_analysis, inverse_fit):
 
 
 def single_step_statistics(session_analysis):
-    steps = [frame for frame in session_analysis.frames_of_kind(SINGLE_STEP)
-             if frame.edge is not None]
-    if len(steps) < 4:
-        return None
-    steps.sort(key=lambda frame: frame.record.frame_name.sequence)
+    """[SingleStepStatistics] for each run log holding single-step frames, in time order."""
+    frames_by_run_log = {}
+    for frame in session_analysis.frames_of_kind(SINGLE_STEP):
+        if frame.edge is not None:
+            frames_by_run_log.setdefault(frame.record.run_log_path, []).append(frame)
+    runs = [_single_step_run(steps, session_analysis.calibration)
+            for steps in frames_by_run_log.values() if len(steps) >= 4]
+    return sorted(runs, key=lambda run: run.started_at)
+
+
+def _single_step_run(steps, calibration):
+    steps = sorted(steps, key=lambda frame: (frame.record.frame_name.sequence,
+                                             frame.record.acquired_at))
     offsets = [frame.record.frame_name.g1_offset_steps for frame in steps]
+    edges = [frame.corrected_edge_nm for frame in steps]
     turn = int(np.argmax(offsets))
     way_up, way_down = steps[:turn + 1], steps[turn + 1:]
     up_offsets = np.array(offsets[:turn + 1], dtype=float)
-    up_edges = np.array([frame.corrected_edge_nm for frame in way_up])
+    up_edges = np.array(edges[:turn + 1])
     line = np.polyfit(up_offsets, up_edges, 1)
     residuals = up_edges - np.polyval(line, up_offsets)
-    calibration = session_analysis.calibration
     walk_offsets = [frame.corrected_edge_nm - calibration(frame.record.g1_count)
                     for frame in way_up if frame.record.g1_count is not None] \
         if calibration is not None else []
     return SingleStepStatistics(
         centre_nm=steps[0].record.frame_name.centre_nm,
+        run_log_name=os.path.basename(steps[0].record.run_log_path or ''),
+        started_at=str(min(frame.record.acquired_at for frame in steps)),
         slope_nm_per_step=float(line[0]),
         residual_rms_nm=float(np.sqrt(np.mean(residuals ** 2))),
         residual_max_nm=float(np.max(np.abs(residuals))),
         step_sizes_nm=[float(value) for value in np.diff(up_edges)],
         reverse_offsets_nm=[float(frame.corrected_edge_nm - np.polyval(
             line, frame.record.frame_name.g1_offset_steps)) for frame in way_down],
-        offset_from_walk_nm=float(np.mean(walk_offsets)) if walk_offsets else None)
+        offset_from_walk_nm=float(np.mean(walk_offsets)) if walk_offsets else None,
+        g1_offsets=[int(offset) for offset in offsets], edges_nm=[float(edge) for edge in edges],
+        turn_index=turn)
 
 
 def repeatability_statistics(session_analysis):
@@ -414,7 +443,7 @@ def analyse_session(frames_found, master_calibration, settings=AnalysisSettings(
     apply_axis_corrections(session_analysis.frames, session_analysis.axis_references)
     session_analysis.calibration, inverse_fit = fit_g1_calibration(session_analysis)
     session_analysis.centres = summarise_centres(session_analysis, inverse_fit)
-    session_analysis.single_steps = single_step_statistics(session_analysis)
+    session_analysis.single_step_runs = single_step_statistics(session_analysis)
     session_analysis.repeatability = repeatability_statistics(session_analysis)
     session_analysis.proposed = propose_calibration(session_analysis, inverse_fit)
     return session_analysis
