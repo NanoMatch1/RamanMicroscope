@@ -12,6 +12,30 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Run files save their frames beside their run log (2026-12-04)
+
+Branch `feature/manual-edge-review`. Design: DECISIONS §3.
+
+- **`runfile` saves each run's frames in `data/runfile_logs/<run log name>/`**, beside its log, and the run
+  log's header names the folder (`# data folder: ...`). A log and its frames are one unit to
+  archive. Typed `acquire` and scans outside a run file save into `data/<name>/` as before.
+- **`filter_calibration fit`, `manual` and `fit-g2` read each run's frames from the folder its log
+  names** (under `--data-directory`, or beside the log), so a name taken again by another run, or
+  left in an archive folder, can no longer be taken for it. Logs without the line (older runs)
+  are searched by name under the whole data directory, run folders left out. A named folder that
+  cannot be found fails the `frames on disk` gate.
+- **Every `st` the run files send is now 0.1 nm above the mid-chip value** (`TRIAX_AIM_OFFSET_NM`):
+  688.1 ... 928.1, the positions of the sessions before today's axis recalibration, which moved the
+  computed values to 688.0058 ... A plan writes the same value for a centre in all six files.
+- **`plan --triax-positions-from <edge walk run file>`** copies each centre's `st` from that walk into
+  every run file (axis references, single steps, repeatability including its away visits, the
+  pinhole scans). Without it nothing changes: one `plan` already writes the same `st` for a centre
+  in every file (new test). It exists for a walk whose positions were kept or edited by hand: the
+  analysis applies an axis reference only to frames within 5 TRIAX steps of it, and 0.1 nm is 11-12.
+- **The headless tests of `runfile` no longer write into, and delete from, `data/<frame name>/`**:
+  they used to save test frames under the real session names (`s1edge_t800_g1p000`, ...) and
+  remove those folders when the test process ended.
+
 ## Edge fit: model and fit restored, first-rise search kept (2026-11-25, later)
 
 Branch `feature/calibration-repeat-and-docs`. Checked on the real edge walks of 2026-11-18,

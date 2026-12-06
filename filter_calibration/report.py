@@ -5,6 +5,8 @@ Each analysis writes a folder, data/filter_calibration_reports/<time>/, holding
 - report.txt: the gate checks, the proposed calibration against the master, every centre, the
   single steps, the repeatability, the axis references and every frame's edge;
 - results.json: the same numbers, for scripts and for comparing sessions;
+- manual_selections.json, when any frame was fitted by hand (`manual`): the rows and columns
+  chosen, each frame's SHA-256 and the automatic and manual outcomes; `--overrides` replays it;
 - the plots (plots.py);
 and, inside both, the provenance: the software (commit, branch, uncommitted changes), the
 command line that made it, the time, every run log and frame file with its SHA-256, and the
@@ -22,6 +24,8 @@ import numpy as np
 
 from wavelength_calibration.calibration_checks import format_check_report
 from wavelength_calibration.provenance import file_sha256, software_version
+
+from .manual_review import selections_document, write_selections
 
 REPOSITORY_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -71,6 +75,10 @@ def _plain(value):
     return value
 
 
+def _edge_nm(result):
+    return result.edge.edge_nm if result is not None and result.edge else None
+
+
 def frame_rows(session_analysis):
     rows = []
     for frame in session_analysis.frames:
@@ -93,6 +101,10 @@ def frame_rows(session_analysis):
             'saturated_pixels_in_band': frame.result.saturated_pixels_in_band
             if frame.result else None,
             'background': frame.result.background if frame.result else None,
+            'fit': 'by hand' if frame.manual_selection is not None else 'automatic',
+            'automatic_edge_nm': _edge_nm(frame.automatic_result),
+            'automatic_width_nm': frame.automatic_result.edge.width_nm
+            if frame.automatic_result is not None and frame.automatic_result.edge else None,
         })
     return rows
 
@@ -113,6 +125,7 @@ def results_dictionary(session_analysis, check_results, provenance_record, appli
         'repeatability': _plain(session_analysis.repeatability),
         'axis_references': reference_rows,
         'frames': frame_rows(session_analysis),
+        'manual_selections': selections_document(session_analysis)['selections'],
         'applied': applied,
     }
 
@@ -213,7 +226,8 @@ def report_lines(session_analysis, check_results, provenance_record, applied=Non
             f"{_optional(row['slit_width_um'], '.0f'):>4s} {_optional(row['edge_nm'], '.3f'):>8s} "
             f"{_optional(row['axis_correction_nm'], '+.3f'):>7s} "
             f"{_optional(row['width_nm'], '.2f'):>5s} {_optional(row['plateau'], '.0f'):>8s} "
-            f"{_optional(row['band_row'], '.1f'):>6s} {row['background'] or ''}")
+            f"{_optional(row['band_row'], '.1f'):>6s} {row['background'] or ''}"
+            + ('  [by hand]' if row['fit'] == 'by hand' else ''))
     return lines
 
 
@@ -230,4 +244,6 @@ def write_report(directory, session_analysis, check_results, provenance_record, 
     with open(os.path.join(directory, 'results.json'), 'w') as results_file:
         json.dump(results_dictionary(session_analysis, check_results, provenance_record,
                                      applied), results_file, indent=1)
+    if any(frame.manual_selection is not None for frame in session_analysis.frames):
+        write_selections(os.path.join(directory, 'manual_selections.json'), session_analysis)
     return text

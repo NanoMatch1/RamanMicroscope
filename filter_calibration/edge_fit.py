@@ -31,6 +31,10 @@ rise took the fit there.
 
 When no edge is fitted the reason is returned (FrameEdgeResult.edge_failure).
 
+The band's rows and the fit's columns can also be chosen by hand (manual_review.py, DECISIONS §3):
+edge_result_along_band measures the edge along any band line, and attempt_edge_fit takes a column
+range. Both use the model and the fit above unchanged.
+
 Pure: arrays in, results out.
 """
 
@@ -167,8 +171,13 @@ def first_rise_pixel(signal, wavelength_nm, settings):
     return first_over + int(np.argmax(score[first_over:first_over + 2 * half_window + 1]))
 
 
-def attempt_edge_fit(signal, wavelength_nm, settings=EdgeFitSettings()):
-    """(EdgeFit or None, why not): the first large rise of the band signal, fitted."""
+def attempt_edge_fit(signal, wavelength_nm, settings=EdgeFitSettings(), column_range=None):
+    """(EdgeFit or None, why not): the first large rise of the band signal, fitted.
+
+    column_range = (first, last), both inclusive CCD columns, is a manual choice of where to look
+    (manual_review.py): the first rise is searched for inside it and the fit window is exactly
+    it, instead of the window fit_blue_nm / fit_red_nm round the first guess. The model and the
+    loss are unchanged."""
     signal = np.asarray(signal, dtype=float)
     pixels = np.arange(len(signal), dtype=float)
     smoothed = uniform_filter1d(signal, settings.smoothing_columns)
@@ -176,12 +185,22 @@ def attempt_edge_fit(signal, wavelength_nm, settings=EdgeFitSettings()):
     if brightest < settings.minimum_edge_signal:
         return None, (f'too little light: the band reaches {brightest:.0f} counts per column, '
                       f'below the {settings.minimum_edge_signal:.0f} needed')
-    guess_pixel = first_rise_pixel(signal, wavelength_nm, settings)
-    if guess_pixel is None:
-        return None, 'no rise in the band signal'
+    if column_range is None:
+        search_first, search_end = 0, len(signal)
+    else:
+        search_first, search_end = max(column_range[0], 0), min(column_range[1] + 1, len(signal))
+    guess_in_search = first_rise_pixel(signal[search_first:search_end],
+                                       wavelength_nm[search_first:search_end], settings)
+    if guess_in_search is None:
+        return None, ('no rise in the band signal' if column_range is None else
+                      'no rise in the chosen x range (too short, or nothing rises in it)')
+    guess_pixel = search_first + guess_in_search
     nm_per_pixel = abs(np.gradient(wavelength_nm)[guess_pixel])
-    first = max(0, int(guess_pixel - settings.fit_blue_nm / nm_per_pixel))
-    last = min(len(signal), int(guess_pixel + settings.fit_red_nm / nm_per_pixel))
+    if column_range is None:
+        first = max(0, int(guess_pixel - settings.fit_blue_nm / nm_per_pixel))
+        last = min(len(signal), int(guess_pixel + settings.fit_red_nm / nm_per_pixel))
+    else:
+        first, last = search_first, search_end
     window = slice(first, last)
     plateau_guess = float(np.median(signal[guess_pixel + 20:last])) if last > guess_pixel + 25 \
         else float(signal[last - 1])
@@ -221,6 +240,32 @@ def fit_edge(signal, wavelength_nm, settings=EdgeFitSettings()):
     return attempt_edge_fit(signal, wavelength_nm, settings)[0]
 
 
+def background_description(closed_image):
+    return 'closed frame and flanks' if closed_image is not None else 'flanks only'
+
+
+def edge_result_along_band(image, wavelength_nm, background_removed, line, closed_image,
+                           settings, column_range=None):
+    """FrameEdgeResult for the band along `line` = (rows per column, row at column 0): the
+    flank background removed, the rows within band_half_height_rows summed, the edge fitted.
+    Shared by the automatic band search and the manual choice of rows (manual_review.py), so
+    both measure the edge the same way."""
+    centre_rows = np.polyval(line, np.arange(image.shape[1]))
+    cleaned = remove_flank_background(background_removed, centre_rows, settings)
+    signal = band_rows_sum(cleaned, centre_rows, settings.band_half_height_rows)
+    in_band = np.abs(np.arange(image.shape[0])[:, None] - centre_rows[None, :]) <= \
+        settings.band_half_height_rows
+    middle_column = image.shape[1] // 2
+    edge, edge_failure = attempt_edge_fit(signal, wavelength_nm, settings, column_range)
+    return FrameEdgeResult(
+        band_found=True, edge=edge, edge_failure=edge_failure,
+        band_row_at_centre=float(centre_rows[middle_column]),
+        band_rows_per_nm=float(line[0] / abs(np.gradient(wavelength_nm)[middle_column])),
+        saturated_pixels_in_band=int(((image >= settings.saturation_level) & in_band).sum()),
+        background=background_description(closed_image),
+        signal=signal, wavelength_nm=wavelength_nm)
+
+
 def analyse_edge_frame(image, wavelength_nm, closed_image=None, settings=EdgeFitSettings()):
     """FrameEdgeResult for one frame; closed_image (same centre, same exposure) if there is one."""
     background_removed = image - closed_image if closed_image is not None else image
@@ -234,20 +279,6 @@ def analyse_edge_frame(image, wavelength_nm, closed_image=None, settings=EdgeFit
     else:
         line = band_centre_line(background_removed, search_rows, settings)
     if line is None:
-        return FrameEdgeResult(band_found=False,
-                               background='closed frame and flanks' if closed_image is not None
-                               else 'flanks only')
-    centre_rows = np.polyval(line, np.arange(image.shape[1]))
-    cleaned = remove_flank_background(background_removed, centre_rows, settings)
-    signal = band_rows_sum(cleaned, centre_rows, settings.band_half_height_rows)
-    in_band = np.abs(np.arange(image.shape[0])[:, None] - centre_rows[None, :]) <= \
-        settings.band_half_height_rows
-    middle_column = image.shape[1] // 2
-    edge, edge_failure = attempt_edge_fit(signal, wavelength_nm, settings)
-    return FrameEdgeResult(
-        band_found=True, edge=edge, edge_failure=edge_failure,
-        band_row_at_centre=float(centre_rows[middle_column]),
-        band_rows_per_nm=float(line[0] / abs(np.gradient(wavelength_nm)[middle_column])),
-        saturated_pixels_in_band=int(((image >= settings.saturation_level) & in_band).sum()),
-        background='closed frame and flanks' if closed_image is not None else 'flanks only',
-        signal=signal, wavelength_nm=wavelength_nm)
+        return FrameEdgeResult(band_found=False, background=background_description(closed_image))
+    return edge_result_along_band(image, wavelength_nm, background_removed, line, closed_image,
+                                  settings)

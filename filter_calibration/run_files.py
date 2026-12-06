@@ -55,6 +55,21 @@ And, for a later step with a pinhole in the beam (two files, one per pinhole pos
 Frame names follow frame_names.py. 'allmotors' before each frame puts the grating positions into
 the run log, 'rg' the TRIAX steps and 'ren' the slit width.
 
+One TRIAX position per centre, in every file. Every file aims the TRIAX at a centre with the same
+'st' wavelength, because the analysis applies an axis reference only to frames within a few TRIAX
+steps of it (analysis.TRIAX_MATCH_TOLERANCE_STEPS): 0.1 nm is 11-12 steps, so files that differ by
+it leave the edges uncorrected without a message. Every writer asks one object,
+`chip_placement.st_wavelength_for_chip_centre(centre)`, for it: the ChipPlacement (computed from
+the config and the master calibration) or CopiedTriaxPositions (the values of an existing edge
+walk, `plan --triax-positions-from`, so a walk whose positions were kept or edited by hand sets
+them for all the others).
+
+Every 'st' is TRIAX_AIM_OFFSET_NM (0.1 nm) above the value that puts the centre mid-chip. The
+sessions up to 2026-12-04 ran at 688.1 ... 928.1 nm, where the calibration then in use put them;
+the axis calibration of 2026-12-04 moved the computed values 0.1 nm lower (688.0058), and the offset
+keeps the TRIAX positions, and so the axis references and the repeatability, comparable with those
+sessions. 0.1 nm is 1.3 of 1024 pixels off the middle: no effect on where the edge falls.
+
 Bench set-up, the reasoning, and the steps by hand around these files (reference frames, the
 laser-excited run): docs/stage1_edge_measurement.md. The analysis: `python -m filter_calibration
 fit` (filter_calibration/__main__.py).
@@ -76,6 +91,7 @@ DEFAULT_TRIAX_CENTRES_NM = (720, 760, 800, 840, 880, 920, 960)
 DEFAULT_EDGE_OFFSETS_STEPS = (-20, -10, 0, 10, 20)
 EDGE_FREE_OFFSET_STEPS = 150        # about 67 nm of g1: well off the +/-40 nm chip window
 CHIP_CENTRE_PIXEL = 512             # PIXIS 1024 columns
+TRIAX_AIM_OFFSET_NM = 0.1           # every 'st' aims this far above the mid-chip value
 MICROSCOPE_CONFIG_PATH = os.path.join(REPOSITORY_DIRECTORY, 'microscope_config.json')
 MASTER_CALIBRATION_PATH = os.path.join(REPOSITORY_DIRECTORY, 'calibration',
                                        'master_calibration_microsteps_32.json')
@@ -131,9 +147,51 @@ class ChipPlacement:
     """Where 'st' puts a wavelength on the chip, to aim the TRIAX so another lands mid-chip."""
     target_pixel: float         # spectrometer_target_pixel: where 'st' puts the wavelength
     nm_per_pixel: float         # wavelength increases with pixel
+    aim_offset_nm: float = 0.0  # added to every 'st' wavelength (TRIAX_AIM_OFFSET_NM in use)
 
     def st_wavelength_for_chip_centre(self, centre_nm):
-        return centre_nm - (CHIP_CENTRE_PIXEL - self.target_pixel) * self.nm_per_pixel
+        return centre_nm - (CHIP_CENTRE_PIXEL - self.target_pixel) * self.nm_per_pixel \
+            + self.aim_offset_nm
+
+
+class CopiedTriaxPositions:
+    """The 'st' wavelength each centre had in an existing edge walk run file, for every run file
+    to aim the TRIAX at, in place of a ChipPlacement (same method, so the writers take either).
+
+    A centre the file does not list falls back to `fallback_placement` and is recorded in
+    `fallback_centres_nm`, for the plan's report."""
+
+    def __init__(self, st_wavelength_by_centre_nm, fallback_placement):
+        self.st_wavelength_by_centre_nm = dict(st_wavelength_by_centre_nm)
+        self.fallback_placement = fallback_placement
+        self.fallback_centres_nm = []
+
+    def st_wavelength_for_chip_centre(self, centre_nm):
+        if centre_nm in self.st_wavelength_by_centre_nm:
+            return self.st_wavelength_by_centre_nm[centre_nm]
+        if centre_nm not in self.fallback_centres_nm:
+            self.fallback_centres_nm.append(centre_nm)
+        return self.fallback_placement.st_wavelength_for_chip_centre(centre_nm)
+
+
+def read_triax_positions(run_file_lines):
+    """{centre nm: st wavelength} from the lines of an edge walk run file: each 'st <nm>' that is
+    directly followed by 'sg <centre>' (the walk's 'centre_lines'; the repeatability file's
+    away-and-back 'st' pairs have no 'sg' and are not read). Comments and blank lines are
+    skipped. A centre listed twice with different values is an error."""
+    commands = [line.strip() for line in run_file_lines
+                if line.strip() and not line.strip().startswith('#')]
+    positions = {}
+    for command, next_command in zip(commands, commands[1:]):
+        command_parts, next_parts = command.split(), next_command.split()
+        if command_parts[0] != 'st' or len(command_parts) != 2 or next_parts[0] != 'sg' \
+                or len(next_parts) != 2:
+            continue
+        centre_nm, st_nm = int(float(next_parts[1])), float(command_parts[1])
+        if positions.setdefault(centre_nm, st_nm) != st_nm:
+            raise ValueError(f"centre {centre_nm} nm has two 'st' values in the file: "
+                             f'{positions[centre_nm]} and {st_nm}')
+    return positions
 
 
 def chip_placement_from_files(config_path=MICROSCOPE_CONFIG_PATH,
@@ -143,7 +201,7 @@ def chip_placement_from_files(config_path=MICROSCOPE_CONFIG_PATH,
         target_pixel = json.load(file).get('spectrometer_target_pixel', 100)
     with open(calibration_path) as file:
         nm_per_pixel = json.load(file)['wavelength_axis']['nm_per_pixel']
-    return ChipPlacement(float(target_pixel), float(nm_per_pixel))
+    return ChipPlacement(float(target_pixel), float(nm_per_pixel), TRIAX_AIM_OFFSET_NM)
 
 
 @dataclass(frozen=True)
@@ -312,9 +370,17 @@ def write_all_run_files(output_directory, centres_nm, single_step_centre_nm,
                         grating_pair_at=grating_pair_from_calibration,
                         g2_centres_nm=DEFAULT_G2_CENTRES_NM,
                         g2_half_range_steps=G2_SCAN_HALF_RANGE_STEPS, g2_step=G2_SCAN_STEP,
-                        g2_exposure_seconds=None):
-    """Write every run file (RUN_FILE_NAMES); returns {kind: path}."""
+                        g2_exposure_seconds=None, triax_positions_from=None):
+    """Write every run file (RUN_FILE_NAMES); returns {kind: path}.
+
+    triax_positions_from: path of an edge walk run file whose 'st' values every file copies (see
+    the module docstring). It is read whole before anything is written, so it may be the walk
+    this call is about to replace."""
     chip_placement = chip_placement or chip_placement_from_files()
+    if triax_positions_from is not None:
+        with open(triax_positions_from) as walk_file:
+            copied_positions = read_triax_positions(walk_file.read().splitlines())
+        chip_placement = CopiedTriaxPositions(copied_positions, chip_placement)
     run_file_lines = {
         'edge_walk': edge_walk_lines(centres_nm, chip_placement, grating_pair_at,
                                      exposure_seconds=exposure_seconds),
@@ -335,4 +401,12 @@ def write_all_run_files(output_directory, centres_nm, single_step_centre_nm,
     for kind, lines in run_file_lines.items():
         paths[kind] = os.path.join(output_directory, RUN_FILE_NAMES[kind])
         write_run_file(lines, paths[kind])
+    if triax_positions_from is not None:
+        copied_text = ', '.join(f'{centre} nm -> st {st_nm:.1f}' for centre, st_nm
+                                in sorted(chip_placement.st_wavelength_by_centre_nm.items()))
+        fallback_text = (f'; not in that file, computed from the chip placement: '
+                         f'{sorted(chip_placement.fallback_centres_nm)}'
+                         if chip_placement.fallback_centres_nm else '')
+        print(f'[triax_positions] copied from {triax_positions_from}: {copied_text}'
+              f'{fallback_text}')
     return paths

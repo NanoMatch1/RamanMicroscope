@@ -20,6 +20,7 @@ from pixisspec.pixiscam import PIXISCamera
 
 from logging_utils import LoggerInterface
 import command_file
+from wavelength_calibration import run_frames
 from wavelength_calibration.provenance import software_version_text
 
 def thread_locked(method):
@@ -169,7 +170,11 @@ class Interface:
         - Ctrl+C stops the run after the current command, leaving the application running;
         - every command, its time and its result go to a run log in data/runfile_logs/,
           written as the run goes, so a stopped run still has its record; its header names the
-          software and the calibration in use.
+          software and the calibration in use;
+        - every frame the run saves goes into a folder of its own beside the log,
+          data/runfile_logs/<log name>/, which the log's header names: a log and its frames are
+          one unit to archive (copy both), and the analysis reads exactly that run's frames.
+          Typed commands outside a run file still save into data/<frame name>/.
         Typed commands are lower-cased, so the file name is too; on the lab PC (Windows) the
         case of a path does not matter. `python -m filter_calibration plan` writes the run
         files for the stage 1 cutoff-edge calibration, and `python -m filter_calibration fit`
@@ -188,26 +193,33 @@ class Interface:
             return f" > Error: {file_path} was not run; fix these lines first:\n{details}"
 
         log_path = self._run_log_path(file_path)
+        frames_directory = run_frames.run_frames_directory(log_path)
         self.logger.info(f"Running {len(command_lines)} commands from {file_path}; "
-                         f"log: {log_path}")
-        with open(log_path, 'w') as run_log:
-            run_log.write(f"# run file: {os.path.abspath(file_path)}\n")
-            for header_line in self._run_log_provenance_lines():
-                run_log.write(f"# {header_line}\n")
-            for position, command_line in enumerate(command_lines, start=1):
-                self.logger.info(f"[{position}/{len(command_lines)}] {command_line.command}")
-                try:
-                    result = self._run_one_file_command(command_line)
-                except KeyboardInterrupt:
-                    run_log.write(f"# stopped by Ctrl+C at line {command_line.line_number}\n")
-                    return (f"Run stopped by Ctrl+C at line {command_line.line_number} "
-                            f"({command_line.command!r}); {position - 1} commands completed.")
-                run_log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t"
-                              f"{command_line.command}\t{result!r}\n")
-                run_log.flush()
-                if command_file.reports_failure(result):
-                    return (f" > Error: run stopped at line {command_line.line_number} "
-                            f"({command_line.command!r}):\n{result}")
+                         f"log: {log_path}; frames: {frames_directory}")
+        directory_before_run = self.acq_ctrl.frame_directory_override
+        self.acq_ctrl.frame_directory_override = frames_directory
+        try:
+            with open(log_path, 'w') as run_log:
+                run_log.write(f"# run file: {os.path.abspath(file_path)}\n")
+                run_log.write(f"# {run_frames.data_folder_header_line(log_path)}\n")
+                for header_line in self._run_log_provenance_lines():
+                    run_log.write(f"# {header_line}\n")
+                for position, command_line in enumerate(command_lines, start=1):
+                    self.logger.info(f"[{position}/{len(command_lines)}] {command_line.command}")
+                    try:
+                        result = self._run_one_file_command(command_line)
+                    except KeyboardInterrupt:
+                        run_log.write(f"# stopped by Ctrl+C at line {command_line.line_number}\n")
+                        return (f"Run stopped by Ctrl+C at line {command_line.line_number} "
+                                f"({command_line.command!r}); {position - 1} commands completed.")
+                    run_log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t"
+                                  f"{command_line.command}\t{result!r}\n")
+                    run_log.flush()
+                    if command_file.reports_failure(result):
+                        return (f" > Error: run stopped at line {command_line.line_number} "
+                                f"({command_line.command!r}):\n{result}")
+        finally:
+            self.acq_ctrl.frame_directory_override = directory_before_run
         return f"Ran all {len(command_lines)} commands from {file_path}."
 
     def _run_one_file_command(self, command_line):

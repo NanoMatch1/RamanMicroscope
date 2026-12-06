@@ -90,15 +90,59 @@
     "wavelength_axis": {
         "reference_pixel": 50.0,
         "triax_to_wavelength_coefficients": [
-            0.009096028148595274,
-            -170.88512284432366
+            1.5475446043475564e-21,
+            -8.013599440046722e-16,
+            1.6507079134720154e-10,
+            -1.6906314671270747e-05,
+            0.8698768781128654,
+            -17594.951075655466
         ],
-        "nm_per_pixel": 0.07755452095074758,
-        "nm_per_pixel_squared": 0.0,
+        "nm_per_pixel": 0.0776559291492045,
+        "nm_per_pixel_squared": -3.2146397188625997e-07,
+        "nm_per_pixel_change_per_triax_step": -2.4563120171340344e-08,
+        "dispersion_reference_triax_steps": 102324.52845528456,
+        "triax_step_offset": 0.0,
         "metadata": {
-            "migrated_on": "2026-11-03",
-            "verified_against_external_reference": false,
-            "provenance": "Migrated from camera_calibrations (PIXIS slope, set via tools/Calibrationgenerator.py, which is circular) and triax_calibrations (2025-07-31). The slope matches the pixel pitch; the offset was never measured on the PIXIS. Replace with a line walk (docs/calibration.md section 3)."
+            "fitted_on": "2026-12-04",
+            "number_of_observations": 123,
+            "residual_rms_nm": 0.05246448062641074,
+            "reduced_chi_squared": 149.8535571055843,
+            "fit_method": "CCD terms with a free offset per frame, then the TRIAX polynomial through the frame offsets",
+            "source_line_walks": [
+                "linewalk_20261204_110915_arhg.json"
+            ],
+            "verified_against_external_reference": true,
+            "line_identification": "pattern match over the whole walk",
+            "triax_position_offsets_nm": {
+                "86865": -0.0095,
+                "88319": 0.0054,
+                "89773": -0.0121,
+                "91227": 0.0312,
+                "92680": 0.0067,
+                "94134": -0.0164,
+                "95588": 0.0027,
+                "97041": 0.039,
+                "98495": -0.0236,
+                "99949": -0.0925,
+                "101403": -0.0317,
+                "102856": 0.0217,
+                "104310": 0.0681,
+                "105764": 0.101,
+                "107218": 0.0425,
+                "108671": -0.0622,
+                "110125": -0.0934,
+                "111579": -0.0349,
+                "113032": -0.0155,
+                "114486": 0.0314,
+                "115940": 0.0573,
+                "117394": 0.0232,
+                "118847": -0.0395
+            },
+            "calibrated_triax_drive_steps": [
+                86865,
+                118847
+            ],
+            "fit_report": "wavelength_axis_fit_20261204_111149.txt"
         }
     }
 }

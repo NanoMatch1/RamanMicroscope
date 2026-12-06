@@ -50,3 +50,38 @@ original guess. It is right on clean frames and wrong whenever anything red of t
 steeper (RAM-F9).
 
 **Where:** `filter_calibration/edge_fit.py` (`rise_scores`, `first_rise_pixel`).
+
+## §3 A run file's frames go in a folder of their own, named after its run log
+
+**Decision:** `runfile` saves every frame it takes into `data/runfile_logs/<run log name>/`,
+beside the log (`<name>/<name>_000000.npz` inside it), and the run log's header names that folder
+(`# data folder: <run log name>`). The analysis reads a log's frames from that
+folder only. The folder is made when the first frame is saved. Typed commands outside a run
+file still save into `data/<name>/`. The naming lives in `wavelength_calibration/run_frames.py`,
+shared by the writer and the readers.
+
+**Why:** frame names say where a frame was taken, not when, and the stage 1 run files are run
+many times, so the same names recur on every session. Under one `data/<name>/` a re-run adds
+index 1, 2, ...; moved into archive folders (`s1-26Nov/...`) and searched recursively, the same
+name appears in several places. The analysis could only guess which file was this log's frame
+(the highest index in the sorted path), and a wrong guess gives a plausible edge from the wrong
+session with no warning. A run's log and frames named alike make "which frames belong to this
+log" a lookup, not a guess, and archiving a run is moving two things with the same name. The
+folder is named by the executor at run time, from the log it is about to write, because the run
+file is written once by `plan` and run many times: a name fixed at plan time would collide on
+the second run.
+
+**Rejected alternatives:** (1) A folder name written into the run file by the generator: a re-run
+lands in the same folder, and `filename` cannot carry a path (`save_spectrum` builds
+`<filename>/<filename>_<index>.npz` from it). (2) Keeping the layout and telling frames apart by
+file modification time against the log's acquire time: copying or unzipping an archive changes
+the times.
+
+**Compatibility:** a log without the header line (every run before 2026-12-04) has its frames
+searched for by name under the whole data directory, run folders left out, exactly as before.
+A run folder that is named but cannot be found is reported by the `frames on disk` gate
+(FAIL), not replaced by a search of the data directory, which would bring the ambiguity back.
+
+**Where:** `wavelength_calibration/run_frames.py`; `interface_run_me.py`
+(`Interface.run_command_file`); `acquisitioncontrol/acqcontrol.py` (`frame_directory`);
+`filter_calibration/session.py` (`read_session`).

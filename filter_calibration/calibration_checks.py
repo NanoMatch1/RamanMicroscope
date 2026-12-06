@@ -76,6 +76,9 @@ def run_edge_checks(session_analysis, limits=EdgeCheckLimits()):
 def check_frames_on_disk(session_analysis, limits):
     found = session_analysis.frames_found
     details = []
+    if found.missing_run_folders:
+        details.append('run folder named by a log but not found: '
+                       + ', '.join(found.missing_run_folders))
     if found.missing_frames:
         details.append(f'acquired but not found: {", ".join(found.missing_frames)}')
     if found.older_frames_present:
@@ -91,9 +94,13 @@ def check_frames_on_disk(session_analysis, limits):
         f'{len(found.missing_frames)} missing, {len(found.older_frames_present)} names with older '
         'frames', details,
         likely_causes=['the data directory is not the one the frames were saved to',
-                       'an earlier session\'s frames were left in data/ under the same names'],
+                       'a run folder (data/runfile_logs/<log name>/) was moved away from its '
+                       'log, or not copied with it',
+                       'an earlier session\'s frames were left in data/ under the same names '
+                       '(logs from before run folders existed)'],
         what_to_try=['pass --data-directory pointing at the session\'s frames',
-                     'move earlier sessions\' frames into their own folder'])
+                     'keep each run log beside its run folder (the folder of the same name), or '
+                     'in the data directory that holds it'])
 
 
 @edge_calibration_check('edges found in the walk')
@@ -236,6 +243,36 @@ def check_edge_width(session_analysis, limits):
     return CheckResult('edge width', WARN, summary, [f'outside: {", ".join(outside)}'],
                        likely_causes=['the aperture cards were opened up or removed',
                                       'a poor fit (look at edge_fits.png)'])
+
+
+@edge_calibration_check('manual fits')
+def check_manual_fits(session_analysis, limits):
+    manual = [frame for frame in session_analysis.frames if frame.manual_selection is not None]
+    if not manual:
+        return None
+    details = []
+    for frame in manual:
+        selection = frame.manual_selection
+        automatic, current = frame.automatic_result, frame.result
+        automatic_text = 'no band' if automatic is None or not automatic.band_found else (
+            f'{automatic.edge.edge_nm:.3f} nm, width {automatic.edge.width_nm:.2f}'
+            if automatic.edge else f'no edge ({automatic.edge_failure})')
+        current_text = (f'{current.edge.edge_nm:.3f} nm, width {current.edge.width_nm:.2f}'
+                        if current.edge else f'no edge ({current.edge_failure})')
+        columns = ('' if selection.first_column is None else
+                   f', columns {selection.first_column}-{selection.last_column}')
+        details.append(f'{frame.record.file_key}: rows {selection.first_row:.1f}-'
+                       f'{selection.last_row:.1f}{columns}; automatic {automatic_text}; by hand '
+                       f'{current_text}')
+    return CheckResult(
+        'manual fits', WARN, f'{len(manual)} frames fitted by hand (rows and columns chosen '
+                             'by a person; see manual_selections.json)', details,
+        likely_causes=['the automatic fit took a second light component, a dip or noise for the '
+                       'edge (RAM-F8, RAM-F9)'],
+        what_to_try=['re-run with --overrides manual_selections.json to get the same result '
+                     'without the window', 'a core-only region measures the edge of the core '
+                     'light, not of the +-10 rows the walk usually sums: compare it with its '
+                     'neighbours'])
 
 
 @edge_calibration_check('single steps')
