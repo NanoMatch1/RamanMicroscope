@@ -29,8 +29,8 @@ EDGE_CHECK_REGISTRY = []
 class EdgeCheckLimits:
     slope_range_nm_per_step: tuple = (-0.70, -0.25)   # measured -0.47 to -0.40 (720-920 nm)
     minimum_edges_per_centre: int = 3
-    fit_rms_pass_nm: float = 0.15                      # 0.14 nm on 2026-11-18
-    fit_rms_warn_nm: float = 0.30
+    fit_rms_pass_nm: float = 0.20                      # g1 drive floor 0.09-0.15 nm (RAM-F10s)
+    fit_rms_warn_nm: float = 0.30                      # DECISIONS §5
     width_range_nm: tuple = (0.3, 1.5)                 # 0.70-0.94 nm
     axis_spread_warn_nm: float = 0.05                  # 0.022 nm in the 50 um frame
     minimum_axis_lines: int = 3

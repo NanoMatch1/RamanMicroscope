@@ -74,3 +74,28 @@ procedure rule (it hides a useful check, and nothing would stop a second run bei
 **Where:** `filter_calibration/analysis.py` (`single_step_statistics`, `SingleStepStatistics`),
 `calibration_checks.py` (`check_single_steps`, `check_between_runs`), `report.py`, `plots.py`
 (`plot_steps_and_repeatability`).
+
+## §5 The g1 fit residual passes up to 0.20 nm rms and fails only above 0.30 nm
+
+**Decision:** the gate on the stage 1 calibration fit's residual (`EdgeCheckLimits`,
+`fit_rms_pass_nm`, `fit_rms_warn_nm`) passes at <= 0.20 nm rms, warns from 0.20 to 0.30 nm and
+fails above 0.30 nm. It used to pass at <= 0.15 nm.
+
+**Why:** the walk's scatter has a floor set by the g1 drive, not by the edge measurement. In
+single-step runs g1 lands 0.09-0.15 nm rms off a straight line, in a pattern fixed in the g1
+count that repeats run to run and day to day, while the edge's own statistical uncertainty is
+far smaller (RAM-F10s). A walk at that floor scatters by about 0.15 nm, so a pass at 0.15 nm
+failed good calibrations by chance: 2026-12-04 (0.160 nm) warned although nothing was wrong
+with it. 0.20 nm sits above the floor with room for the edge and the axis reference; 0.30 nm
+(two-thirds of one 0.44 nm step) still fails a walk where something really moved.
+
+**Earlier sessions, re-read against the new limits** (latest reports in the notebook):
+2026-11-18 0.136 nm PASS (unchanged); 2026-11-23 0.240 nm WARN (unchanged); 2026-11-25
+0.700 nm FAIL (unchanged); 2026-12-04 0.160 nm WARN -> PASS. Only the gate's verdict changes;
+no fit or number moves.
+
+**Rejected alternatives:** keeping 0.15 nm (it gates on the drive's fixed pattern, which no
+re-take can remove); a pass at 0.30 nm (no warning band left before a fail).
+
+**Where:** `filter_calibration/calibration_checks.py` (`EdgeCheckLimits`,
+`check_fit_residual`); test `test_fit_residual_gate_passes_to_0_20_nm_and_fails_above_0_30_nm`.

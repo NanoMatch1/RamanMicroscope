@@ -12,6 +12,14 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## g1 fit residual gate: pass <= 0.20 nm, fail > 0.30 nm (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`. DECISIONS §5; notebook RAM-F10s.
+
+- The calibration fit residual now passes at <= 0.20 nm rms (was 0.15 nm); WARN to 0.30 nm and
+  FAIL above are unchanged. The g1 drive alone scatters 0.09-0.15 nm. Of the earlier sessions only
+  2026-12-04 changes verdict (0.160 nm: WARN -> PASS).
+
 ## Single-step runs analysed per run log (2026-12-06)
 
 Branch `feature/calibration-repeat-and-docs`. DECISIONS §4; notebook RAM-F10s.

@@ -688,3 +688,29 @@ def test_g2_stage1_exit_cross_check_warns_when_the_relay_is_off(workspace):
     assert analysis.reference_pinhole == 'stage2'
     assert abs(analysis.proposed.offset_steps - G2_TRUE_OFFSET_STEPS) < 0.15
     assert verdicts(run_g2_checks(analysis))['stage 1 exit cross-check'] == WARN
+
+
+def test_fit_residual_gate_passes_to_0_20_nm_and_fails_above_0_30_nm():
+    """DECISIONS §5: the fit residual passes up to 0.20 nm rms, warns to 0.30, fails above.
+    Planted fits of a known rms (the earlier sessions' 0.136, 0.160, 0.240 and 0.700 nm among
+    them) must land on the verdicts the limits give."""
+    from types import SimpleNamespace
+    from filter_calibration.analysis import PolynomialFit
+    from filter_calibration.calibration_checks import EdgeCheckLimits, check_fit_residual
+    from wavelength_calibration.calibration_checks import PASS
+
+    def verdict_for_rms(rms_nm):
+        residuals = list(np.array([1.0, -1.0] * 15) * rms_nm)
+        fit = PolynomialFit(coefficients=[0.0, -0.44, 800.0], x_values=[], y_values=[],
+                            residuals=residuals, labels=[f'frame{index}' for index in
+                                                         range(len(residuals))])
+        assert fit.residual_rms == pytest.approx(rms_nm)
+        return check_fit_residual(SimpleNamespace(calibration=fit), EdgeCheckLimits()).verdict
+
+    assert verdict_for_rms(0.136) == PASS
+    assert verdict_for_rms(0.160) == PASS
+    assert verdict_for_rms(0.199) == PASS
+    assert verdict_for_rms(0.240) == WARN
+    assert verdict_for_rms(0.299) == WARN
+    assert verdict_for_rms(0.301) == FAIL
+    assert verdict_for_rms(0.700) == FAIL
