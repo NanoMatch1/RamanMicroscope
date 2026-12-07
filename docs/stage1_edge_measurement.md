@@ -372,7 +372,9 @@ folder of the same name beside it (keep the pair side by side: the analysis find
 next to the log, or in the data directory it is given), and the folders
 `data/s1ref_*` and `data/s1laser_*`, which are typed by hand, not taken by a run file. Runs taken
 before 2026-12-04 saved their frames in `data/s1edge_*`, `data/s1step_*`, `data/s1rep_*`,
-`data/s1axis_*` and `data/s1g2_*`: copy those too.
+`data/s1axis_*` and `data/s1g2_*`: copy those too. On a machine with the raman-notebook
+checkout, `python -m filter_calibration bundle` does this copying into a bench session folder
+(docs/how_to_calibrate.md, "Where the evidence goes").
 
 **The g2 pinhole scans (step 4)** are analysed separately, after the g1 calibration was applied:
 

@@ -2,7 +2,7 @@
 
 _Generated from the command docstrings by `tools/build_command_reference.py`; do not edit by hand. Change the docstring and re-run the script._
 
-_Built from git 02ea525 on feature/calibration-repeat-and-docs, with uncommitted changes._
+_Built from git ad1e777 on feature/calibration-repeat-and-docs, with uncommitted changes._
 
 Type a command and its arguments at the prompt, separated by spaces, e.g. `st 800`. `help` prints the same text; `exit` closes the camera and quits.
 
@@ -1151,6 +1151,11 @@ from the repository root.
         replays those choices with no window (refuses frames that changed since). Takes `fit`'s
         options too, including --apply. The window shows where each frame's neighbours put the
         edge while you choose; --hide-prediction hides it (manual_review.py says why).
+
+    python -m filter_calibration bundle data/runfile_logs/stage1_*_20261201_*.txt             --session 2026-12-01_stage1-edge-<what> [--include data/s1ref_*]
+        copies the session (run logs, their frames, the master calibration the logs record) into
+        a new raman-notebook bench session folder, with a checksum manifest and a README
+        skeleton, and fits it there (bench_session_bundle.py). Commits nothing.
 
 `fit`, `manual` and `fit-g2` save their plots unless --no-plots is given (for headless runs). They expand
 wildcards themselves (the Windows command prompt does not). Each run's frames are in the folder its

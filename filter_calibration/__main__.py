@@ -31,6 +31,12 @@ from the repository root.
         options too, including --apply. The window shows where each frame's neighbours put the
         edge while you choose; --hide-prediction hides it (manual_review.py says why).
 
+    python -m filter_calibration bundle data/runfile_logs/stage1_*_20261201_*.txt \
+            --session 2026-12-01_stage1-edge-<what> [--include data/s1ref_*]
+        copies the session (run logs, their frames, the master calibration the logs record) into
+        a new raman-notebook bench session folder, with a checksum manifest and a README
+        skeleton, and fits it there (bench_session_bundle.py). Commits nothing.
+
 `fit`, `manual` and `fit-g2` save their plots unless --no-plots is given (for headless runs). They expand
 wildcards themselves (the Windows command prompt does not). Each run's frames are in the folder its
 log's header names (`# data folder: <log name>`: the folder of that name beside the log, in
@@ -53,6 +59,8 @@ from wavelength_calibration.file_arguments import expand_file_arguments
 from wavelength_calibration.provenance import command_line_text
 
 from .analysis import AnalysisSettings, analyse_session
+from .bench_session_bundle import (BundleError, choose_master, notebook_directory, plan_bundle,
+                                   session_folder_for, write_bundle)
 from .calibration_checks import run_edge_checks
 from .g2_analysis import analyse_g2_session
 from .g2_checks import run_g2_checks
@@ -144,6 +152,26 @@ def build_argument_parser():
                              '.npz); give the option again for more frames')
     manual.add_argument('--overrides', metavar='manual_selections.json',
                         help='replay the choices in this file instead of opening the window')
+
+    bundle = subcommands.add_parser(
+        'bundle', help='copy a session into a raman-notebook bench session folder and fit it')
+    bundle.add_argument('run_logs', nargs='+')
+    bundle.add_argument('--session', required=True, metavar='YYYY-MM-DD_what',
+                        help='the bench session folder to make (it must not exist)')
+    bundle.add_argument('--data-directory', default=DEFAULT_DATA_DIRECTORY)
+    bundle.add_argument('--notebook', default=None,
+                        help='the raman-notebook checkout (default: RAMAN_NOTEBOOK_ROOT, else '
+                             'next to this repository)')
+    bundle.add_argument('--master', default=None,
+                        help='the master calibration to copy (default: the file whose SHA-256 '
+                             'the run logs record, from calibration/ or its backups)')
+    bundle.add_argument('--include', action='append', default=[], metavar='PATH',
+                        help='also copy this file or folder into data/raw (frames typed by hand, '
+                             'such as data/s1ref_*); repeatable, wildcards allowed')
+    bundle.add_argument('--no-fit', action='store_true', help='copy only, do not fit')
+    bundle.add_argument('--no-plots', action='store_true', help="the fit's plots are skipped")
+    bundle.add_argument('--dry-run', action='store_true',
+                        help='say what would be copied, and write nothing')
 
     fit_g2 = subcommands.add_parser('fit-g2', help='analyse g2 pinhole scans from their run logs')
     fit_g2.add_argument('run_logs', nargs='+')
@@ -283,7 +311,37 @@ def run_fit_g2(arguments):
     return 0 if session_analysis.proposed is not None else 1
 
 
-SUBCOMMANDS = {'plan': run_plan, 'fit': run_fit, 'manual': run_manual, 'fit-g2': run_fit_g2}
+def run_bundle(arguments):
+    """Copy a session into a raman-notebook bench session folder and fit it there
+    (bench_session_bundle.py)."""
+    run_logs = expand_file_arguments(arguments.run_logs)
+    if not run_logs:
+        print(f'No run logs match {arguments.run_logs}.')
+        return 1
+    includes = expand_file_arguments(arguments.include) if arguments.include else []
+    try:
+        notebook = notebook_directory(arguments.notebook)
+        session_folder = session_folder_for(notebook, arguments.session)
+        found = read_session(run_logs, arguments.data_directory)
+        plan = plan_bundle(found, arguments.data_directory, includes)
+        master_choice = choose_master(run_logs, arguments.master)
+    except BundleError as error:
+        print(f'Not bundled: {error}')
+        return 1
+    if arguments.dry_run:
+        for source, destination in plan.copies:
+            print(f'{source} -> data/raw/{destination}')
+        print(f'[bundle] dry run: {len(plan.copies)} files would go to {session_folder}; master '
+              f'{master_choice.path}' + (f' ({master_choice.note})' if master_choice.note else ''))
+        return 0
+    for line in write_bundle(session_folder, plan, master_choice, fit=not arguments.no_fit,
+                             no_plots=arguments.no_plots):
+        print(line)
+    return 0
+
+
+SUBCOMMANDS = {'plan': run_plan, 'fit': run_fit, 'manual': run_manual, 'fit-g2': run_fit_g2,
+               'bundle': run_bundle}
 
 
 def main(argument_list=None, reviewer=None):

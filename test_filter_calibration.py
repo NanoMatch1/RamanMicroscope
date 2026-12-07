@@ -11,6 +11,7 @@ test_headless_simulation.py.
 Run: python -m pytest test_filter_calibration.py -q
 """
 
+import glob
 import json
 import os
 import shutil
@@ -1490,3 +1491,145 @@ def test_edge_frames_at_a_triax_position_without_an_axis_reference_are_reported(
     assert result.details[-1] == 'axis references at TRIAX [102683]'
     without = SimpleNamespace(frames=frames, axis_references={})
     assert check_frames_without_an_axis_reference(without, EdgeCheckLimits()) is None
+
+
+# ---------------------------------------------------------------------------- bench session bundle
+
+def make_notebook(workspace):
+    notebook = os.path.join(os.path.dirname(workspace['data']), 'raman-notebook')
+    os.makedirs(os.path.join(notebook, 'bench_sessions'))
+    return notebook
+
+
+def manifest_entries(session_folder):
+    with open(os.path.join(session_folder, 'data', 'manifest.sha256')) as manifest:
+        return dict(reversed(line.rstrip('\n').split('  ', 1)) for line in manifest)
+
+
+def test_bundle_copies_a_run_folder_session_and_its_fit_matches_the_original(workspace):
+    """Known answer: a session saved in run folders, bundled, gives the same calibration from the
+    bundled copy as from the original files; every raw file is in the manifest with its hash."""
+    from filter_calibration.bench_session_bundle import file_sha256
+    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    player = RunFilePlayer(bench, workspace['data'], workspace['logs'], load_master(),
+                           use_run_folders=True)
+    grating_pair_at = lambda centre: run_files.GratingPair(
+        run_files.g2_steps_per_g1_step(load_master(), centre))
+    logs = [player.play(run_files.edge_walk_lines((760, 800, 840), CHIP_PLACEMENT,
+                                                  grating_pair_at, exposure_seconds=1.0),
+                        'walk_20261201_100000.txt')]
+    bench.lamp, player.slit_width_um = ARGON_MERCURY, 50
+    logs.append(player.play(run_files.axis_reference_lines((760, 800, 840), CHIP_PLACEMENT),
+                            'axis_20261201_110000.txt'))
+    original = analyse(workspace, logs)
+    assert original.calibration is not None
+    notebook = make_notebook(workspace)
+
+    status = filter_calibration_main(['bundle', *logs, '--session', '2026-12-01_test-session',
+                                      '--data-directory', workspace['data'], '--notebook',
+                                      notebook, '--no-plots'])
+    assert status == 0
+    session = os.path.join(notebook, 'bench_sessions', '2026-12-01_test-session')
+    raw = os.path.join(session, 'data', 'raw')
+    entries = manifest_entries(session)
+    on_disk = sorted(os.path.relpath(os.path.join(root, name), raw).replace(os.sep, '/')
+                     for root, _, names in os.walk(raw) for name in names)
+    assert sorted(entries) == on_disk
+    assert all(file_sha256(os.path.join(raw, path)) == digest for path, digest in entries.items())
+    assert 'walk_20261201_100000.txt' in entries and \
+        any(path.startswith('walk_20261201_100000/s1edge_t800_') for path in entries)
+    with open(os.path.join(session, 'data', 'run_logs.txt')) as run_log_list:
+        assert run_log_list.read().split() == [os.path.basename(log) for log in logs]
+    assert file_sha256(os.path.join(session, 'data', 'master_calibration_at_session.json')) == \
+        file_sha256(MASTER_PATH)
+    results_paths = glob.glob(os.path.join(session, 'output', 'calibration_fit', '*',
+                                           'results.json'))
+    assert len(results_paths) == 1
+    with open(results_paths[0]) as results_file:
+        bundled = json.load(results_file)
+    assert bundled['calibration_fit']['coefficients'] == pytest.approx(
+        original.calibration.coefficients, abs=1e-12)
+    with open(os.path.join(session, 'README.md')) as readme:
+        text = readme.read()
+    assert '## Conclusions' in text and '`walk_20261201_100000.txt`' in text
+
+
+def test_bundle_of_old_layout_logs_with_an_include_and_its_refusals(workspace):
+    """Logs without run folders: each frame is copied from its path under the data directory;
+    --include adds a hand-typed folder. A second bundle under the same name, a malformed name and
+    a dry run write nothing."""
+    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    logs = play_session(workspace, bench, centres=(800,), with_steps=False,
+                        with_repeatability=False)
+    reference_folder = os.path.join(workspace['data'], 's1ref_dark')
+    os.makedirs(reference_folder)
+    with open(os.path.join(reference_folder, 's1ref_dark_000000.npz'), 'wb') as reference:
+        reference.write(b'not a real frame')
+    notebook = make_notebook(workspace)
+    common = [*logs, '--data-directory', workspace['data'], '--notebook', notebook, '--no-fit']
+
+    assert filter_calibration_main(['bundle', *common, '--session', '2026-12-01_dry',
+                                    '--dry-run']) == 0
+    assert not os.path.exists(os.path.join(notebook, 'bench_sessions', '2026-12-01_dry'))
+    assert filter_calibration_main(['bundle', *common, '--session', 'Bad Name']) == 1
+
+    assert filter_calibration_main(['bundle', *common, '--session', '2026-12-01_old-layout',
+                                    '--include', reference_folder]) == 0
+    session = os.path.join(notebook, 'bench_sessions', '2026-12-01_old-layout')
+    entries = manifest_entries(session)
+    assert 's1ref_dark/s1ref_dark_000000.npz' in entries
+    assert any(path.startswith('s1edge_t800_g1p000/') for path in entries)
+    assert any(path.startswith('s1axis_t800_arhg/') for path in entries)
+    found_again = read_session([os.path.join(session, 'data', 'raw', os.path.basename(log))
+                                for log in logs], os.path.join(session, 'data', 'raw'))
+    assert not found_again.missing_frames and len(found_again.records) == \
+        len(read_session(logs, workspace['data']).records)
+
+    manifest_before = manifest_entries(session)
+    assert filter_calibration_main(['bundle', *common, '--session',
+                                    '2026-12-01_old-layout']) == 1
+    assert manifest_entries(session) == manifest_before
+
+
+def test_bundle_copies_the_master_the_run_logs_record(workspace):
+    """The logs' headers record the master's SHA-256: the matching file among the candidates is
+    chosen (also when only its line endings differ, as on the Windows bench PC), a mismatch or
+    several recorded masters are noted, and with nothing recorded the current master is taken
+    and the note says so."""
+    from filter_calibration.bench_session_bundle import choose_master, file_sha256
+    older, newer = (os.path.join(workspace['calibration'], name) for name in ('older.json',
+                                                                              'newer.json'))
+    for path, text in ((older, '{"a": 1}'), (newer, '{"a": 2}')):
+        with open(path, 'w') as master_file:
+            master_file.write(text)
+
+    def log_recording(name, master_path):
+        path = os.path.join(workspace['logs'], name)
+        with open(path, 'w') as log:
+            log.write(f'# run file: x\n# master calibration: C:\\\\somewhere\\\\master.json '
+                      f'(SHA-256 {file_sha256(master_path)})\n2026-12-01T10:00:00\trg\t1\n')
+        return path
+
+    logs = [log_recording('a.txt', older), log_recording('b.txt', older)]
+    choice = choose_master(logs, candidate_paths=[newer, older])
+    assert choice.path == older and choice.matches_the_logs and choice.note == ''
+    mixed = choose_master(logs + [log_recording('c.txt', newer)], candidate_paths=[newer, older])
+    assert mixed.path == older and 'different master calibrations' in mixed.note
+    given = choose_master(logs, given_master=newer)
+    assert given.path == newer and not given.matches_the_logs and '--master' in given.note
+    plain = os.path.join(workspace['logs'], 'plain.txt')
+    with open(plain, 'w') as log:
+        log.write('2026-12-01T10:00:00\trg\t1\n')
+    unrecorded = choose_master([plain], candidate_paths=[newer])
+    assert not unrecorded.matches_the_logs and 'record no master' in unrecorded.note
+
+    windows_copy = os.path.join(workspace['calibration'], 'windows.json')
+    with open(windows_copy, 'wb') as master_file:
+        master_file.write(b'{\r\n "a": 3\r\n}\r\n')
+    recorded_on_windows = log_recording('d.txt', windows_copy)
+    checked_out_here = os.path.join(workspace['calibration'], 'here.json')
+    with open(checked_out_here, 'wb') as master_file:
+        master_file.write(b'{\n "a": 3\n}\n')
+    line_endings = choose_master([recorded_on_windows], candidate_paths=[newer, checked_out_here])
+    assert line_endings.path == checked_out_here and line_endings.matches_the_logs
+    assert 'line endings' in line_endings.note

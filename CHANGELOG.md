@@ -12,6 +12,18 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Bench session bundle (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`.
+
+- **`python -m filter_calibration bundle <logs> --session <YYYY-MM-DD>_<what>`** builds a
+  raman-notebook bench session folder: the run logs and every frame they took in `data/raw/` with
+  a SHA-256 manifest, the master calibration the logs record (found by SHA-256 among the master
+  and its backups, also when the bench PC's copy differs only in line endings), the list of run
+  logs, the fit run on the copy (never applied) and a README skeleton. `--include` adds frames
+  typed by hand; `--dry-run` lists what would be copied. It refuses an existing folder and
+  commits nothing. On the frozen 2026-12-04 session it reproduces the notebook's fit exactly.
+
 ## Run files: no TRIAX aim offset; a gate for frames without an axis reference (2026-12-07)
 
 Branch `feature/calibration-repeat-and-docs`.

@@ -1,7 +1,7 @@
 # How to calibrate
 
-_Checked against git 2b95551 (feature/calibration-repeat-and-docs, with
-feature/manual-edge-review merged), 2026-12-07. Command syntax comes from the code:
+_Checked against git ad1e777 plus the bundle command (feature/calibration-repeat-and-docs),
+2026-12-07. Command syntax comes from the code:
 `docs/command_reference.md` (generated from the docstrings) and `python -m <package> --help`.
 If either disagrees with this page, the code is right and this page is out of date._
 
@@ -53,10 +53,22 @@ Send the report folder for review before applying.
 
 **Where the evidence goes.** The report folders are written inside this repository's `data/`
 (git-ignored, per machine). A session worth keeping becomes a bench session folder in the
-private `raman-notebook` (`bench_sessions/<date>_<what>/`): its raw frames frozen with a
-checksum manifest, its run logs, the master calibration in use that day, and the fit re-run
-there by `bench_sessions/run_calibration_fits.py`. Findings cite those folders, not the reports
-in `data/`.
+private `raman-notebook` (`bench_sessions/<date>_<what>/`), and findings cite that folder, not
+the reports in `data/`. For a stage 1 edge session, one command builds it:
+
+```
+python -m filter_calibration bundle data/runfile_logs/stage1_*_<YYYYMMDD>_*.txt \
+    --session <YYYY-MM-DD>_<what> [--include data/s1ref_*] [--dry-run]
+```
+
+It copies the run logs and every frame they took into the folder's `data/raw/`, with a SHA-256
+manifest; copies the master calibration the run logs record (matched by its SHA-256, also when
+the bench PC's copy differs only in line endings); fits the session there into
+`output/calibration_fit/` (never applied); and writes a README skeleton to fill in. Frames typed
+by hand (`s1ref_*`, `s1laser_*`) are in no run log: add them with `--include`. It refuses a
+session folder that exists, and commits nothing: write the README, then commit it with the
+manifest, `data/run_logs.txt`, the master copy and `output/` (the raw frames stay out of git).
+The notebook is found next to this repository, or by `--notebook` / `RAMAN_NOTEBOOK_ROOT`.
 
 ## 1. Wavelength axis (TRIAX + PIXIS)
 
@@ -146,6 +158,12 @@ need longer (RAM-F10s).
 python -m filter_calibration plan --exposure <s> --axis-exposure 15     writes the run files
 ```
 
+Write every run file of a session with one `plan`, and do not edit their `st` lines by hand:
+an axis reference corrects only frames at its own TRIAX position, and 0.1 nm in `st` is about 11
+TRIAX steps. To reuse an existing walk's positions, `plan --triax-positions-from
+data/runfiles/stage1_edge_walk.txt`. The gate check `frames without an axis reference` names
+any frame left uncorrected.
+
 Then, in the application, with the reference frames of step 0 taken by hand first:
 
 ```
@@ -161,6 +179,9 @@ Then analyse, from the session's run logs (put the session's date in the pattern
 python -m filter_calibration fit data/runfile_logs/stage1_*_<YYYYMMDD>_*.txt
 python -m filter_calibration fit <the same logs> --apply
 ```
+
+To keep the session as evidence, bundle it into the notebook (`bundle`, under "Where the
+evidence goes" above).
 
 **Reading the result.** The report folder is `data/filter_calibration_reports/stage1_edge_<time>/`.
 Read the gates first. The calibration plot shows each run's residuals against the fit: the walk,
