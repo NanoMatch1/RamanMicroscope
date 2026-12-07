@@ -172,3 +172,31 @@ fit stays the one every other frame gets.
 replay), `manual_review_session.py`, `manual_review_window.py`, `edge_fit.py`
 (`attempt_edge_fit`'s column range, `edge_result_along_band`), `calibration_checks.py`
 (`check_manual_fits`).
+
+## §7 Both filter stages use one calibration package, each stage described once
+
+**Decision:** `filter_calibration/stages.py` describes each stage: its edge and follower motors
+(g1, g2; g3, g4), the command that moves it (`sg`; `sm`, which moves g3 and g4 only), its nominal
+nm per step (about -0.44; about +2.1), whether the band's row on the CCD tracks the follower's
+pointing (yes for stage 1, through the periscope; no for stage 2, which enters the TRIAX in the
+plane), its walk offsets and set-up text, and gate limit overrides. Frame names carry the stage
+(`s1...`, `s2...`); the run files, analysis, gates, report, plots and apply read everything that
+differs from the description. A session's stage comes from its frames' names, and a session
+mixing both is refused. `results.json` and the report name the motors as the stage does
+(`g1_count` for stage 1, `g3_count` for stage 2).
+
+**Why:** stage 2 is calibrated the same way as stage 1 (an edge walk against its own motor, axis
+references, single steps, repeatability), so a second package would duplicate the edge fit, the
+axis correction and the gates, and the two would drift apart. The differences are a handful of
+facts about the hardware; written once, adding or changing a stage is one edit.
+
+**Checked:** after the change, stage 1's run files are byte-identical, and the four bench
+sessions (2026-11-18 to 12-04) give identical results.json (provenance aside) and reports.
+
+**Rejected alternatives:** a copy of the package for stage 2 (duplication); a single toggle for
+"stage 2" (the differences are several facts, not one switch); renaming results.json's keys to
+generic names (would break the notebook's readers for no gain).
+
+**Where:** `filter_calibration/stages.py`; read by `frame_names.py`, `session.py`
+(`FrameRecord.edge_count`), `run_files.py`, `analysis.py` (`stage_of_session`), `calibration_checks.py`
+(`limits_for_stage`), `report.py` (`stage_named_keys`), `plots.py`, `promotion.py`.

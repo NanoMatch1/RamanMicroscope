@@ -12,6 +12,20 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## One package for both filter stages (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`. DECISIONS §7; issue #29.
+
+- **`filter_calibration/stages.py`** describes stage 1 (g1, g2, `sg`) and stage 2 (g3, g4, `sm`,
+  about 2.1 nm per step, no band-row tracking). Frame names, run files, the analysis, gates,
+  report, plots and apply read the stage from there. Stage 1 is unchanged: identical run files,
+  and identical results and reports on the four bench sessions.
+- Internally the motors are the stage's edge and follower motor (`edge_count`,
+  `edge_offset_steps`, `ProposedCalibration.wl_to_edge`, ...); `results.json` keeps the motors'
+  own names (`g1_count` for stage 1).
+- `docs/how_to_calibrate.md` section 5: redefining stage 2's intermediate slit before its
+  calibration.
+
 ## Bench session bundle (2026-12-07)
 
 Branch `feature/calibration-repeat-and-docs`.

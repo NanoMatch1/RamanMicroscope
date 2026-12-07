@@ -122,7 +122,7 @@ class RunFilePlayer:
         index = len(os.listdir(folder))
         axis = frame_axis_nm(self.st_wavelength_nm)
         image = self.bench.image(self.motor_counts['g1'], axis, self.triax_steps(),
-                                 image_height=IMAGE_HEIGHT, g2_count=self.motor_counts['g2'])
+                                 image_height=IMAGE_HEIGHT, follower_count=self.motor_counts['g2'])
         metadata = {'_current_parameters': {'acquisition_time': 1.0, 'filename': name}}
         # uncompressed: np.load reads it the same, and compressing noise took a third of the
         # time of a simulated session
@@ -147,7 +147,7 @@ def play_session(workspace, bench, centres=(760, 800, 840), with_axis_references
     master = load_master()
     player = RunFilePlayer(bench, workspace['data'], workspace['logs'], master)
     grating_pair_at = lambda centre: run_files.GratingPair(
-        run_files.g2_steps_per_g1_step(master, centre))
+        run_files.follower_steps_per_edge_step(master, centre))
     logs = [player.play(run_files.edge_walk_lines(centres, CHIP_PLACEMENT, grating_pair_at,
                                                   exposure_seconds=1.0), 'walk.txt')]
     if with_steps:
@@ -177,7 +177,7 @@ def verdicts(check_results):
 
 def test_every_name_the_run_files_write_parses_back():
     master = load_master()
-    pair_at = lambda centre: run_files.GratingPair(run_files.g2_steps_per_g1_step(master, centre))
+    pair_at = lambda centre: run_files.GratingPair(run_files.follower_steps_per_edge_step(master, centre))
     all_lines = (run_files.edge_walk_lines([720, 800], CHIP_PLACEMENT, pair_at)
                  + run_files.single_step_lines(800, CHIP_PLACEMENT, pair_at(800))
                  + run_files.repeatability_lines(800, CHIP_PLACEMENT)
@@ -189,7 +189,7 @@ def test_every_name_the_run_files_write_parses_back():
     assert kinds == {frame_names.EDGE_WALK, frame_names.SINGLE_STEP, frame_names.REPEATABILITY,
                      frame_names.AXIS_REFERENCE}
     walk = [frame_name for frame_name in parsed if frame_name.kind == frame_names.EDGE_WALK]
-    assert sorted({frame_name.g1_offset_steps for frame_name in walk}) == \
+    assert sorted({frame_name.edge_offset_steps for frame_name in walk}) == \
         [-150, -20, -10, 0, 10, 20, 150]
     visits = {frame_name.visit_kind for frame_name in parsed
               if frame_name.kind == frame_names.REPEATABILITY}
@@ -322,7 +322,7 @@ def test_session_takes_the_newest_frames_when_older_ones_share_a_name(workspace)
     assert record.frame_path.endswith('_000001.npz')
     assert found.older_frames_present == ['s1edge_t800_g1p000']
     assert record.slit_width_um == 500 and record.triax_steps is not None
-    assert record.g1_count is not None
+    assert record.edge_count is not None
 
 
 PROBE_RUN = ['sg 800', 'rg', 'allmotors', 'filename s1ref_probe', 'acquire']
@@ -430,12 +430,12 @@ def test_simulated_session_recovers_the_true_calibration(workspace):
     assert fit.residual_rms < 0.02
     proposed = session_analysis.proposed
     for wavelength in (770, 800, 830):
-        count = np.polyval(proposed.wl_to_g1, wavelength)
+        count = np.polyval(proposed.wl_to_edge, wavelength)
         assert bench.true_edge_nm(count) == pytest.approx(wavelength, abs=0.05)
     for summary in session_analysis.centres:
         assert summary.slope_nm_per_step == pytest.approx(
             np.polyval(np.polyder(bench.true_g1_to_edge_nm), summary.master_count), abs=0.005)
-        assert abs(summary.band_rows_per_g1_step) < 0.1
+        assert abs(summary.band_rows_per_edge_step) < 0.1
     assert len(session_analysis.single_step_runs) == 1
     assert abs(session_analysis.single_step_runs[0].offset_from_walk_nm) < 0.03
     assert session_analysis.repeatability.spread_nm('triax') < 0.03
@@ -451,7 +451,7 @@ def test_two_single_step_runs_are_analysed_separately(workspace):
     bench = SimulatedStage1Bench(**SMALL_BENCH)
     master = load_master()
     player = RunFilePlayer(bench, workspace['data'], workspace['logs'], master)
-    pair_at = lambda centre: run_files.GratingPair(run_files.g2_steps_per_g1_step(master, centre))
+    pair_at = lambda centre: run_files.GratingPair(run_files.follower_steps_per_edge_step(master, centre))
     step_lines = run_files.single_step_lines(800, CHIP_PLACEMENT, pair_at(800),
                                              half_range_steps=4, reverse_steps=2)
     logs = [player.play(run_files.edge_walk_lines((760, 800, 840), CHIP_PLACEMENT, pair_at,
@@ -780,7 +780,7 @@ def test_g2_scan_names_parse_back_and_the_edge_analysis_leaves_them_alone(worksp
     assert [frame_name.g2_offset_steps for frame_name in parsed] == [-2, -1, 0, 1, 2]
     assert {(frame_name.kind, frame_name.pinhole, frame_name.centre_nm) for frame_name in parsed} \
         == {(frame_names.G2_PINHOLE_SCAN, 'stage1', 800)}
-    assert all(frame_name.g1_offset_steps is None for frame_name in parsed)
+    assert all(frame_name.edge_offset_steps is None for frame_name in parsed)
     with pytest.raises(ValueError):
         frame_names.g2_pinhole_scan_name('stage3', 800, 0)
     assert lines.index('ren') < lines.index('acquire') and lines[-1] == 'sg 800'
@@ -960,10 +960,10 @@ def lobe_bench_of(bench):
                    bias_counts=0.0, noise_counts=0.0, random_seed=bench.random_seed + 1)
 
 
-def add_lobe_to_saved_frame(path, bench, g1_count, triax_steps):
+def add_lobe_to_saved_frame(path, bench, edge_count, triax_steps):
     with np.load(path, allow_pickle=False) as stored:
         arrays = {name: stored[name] for name in stored.files}
-    lobe = lobe_bench_of(bench).image(g1_count, arrays['wavelength'], triax_steps,
+    lobe = lobe_bench_of(bench).image(edge_count, arrays['wavelength'], triax_steps,
                                       image_height=IMAGE_HEIGHT)
     arrays['image'] = (arrays['image'] + lobe).astype(np.float32)
     np.savez(path, **arrays)
@@ -977,10 +977,10 @@ def session_with_a_lobe_frame(workspace):
     first_pass = analyse(workspace, logs)
     walk_at_800 = [frame for frame in first_pass.walk_frames_with_edges()
                    if frame.record.frame_name.centre_nm == 800]
-    damaged = min(walk_at_800, key=lambda frame: abs(frame.record.frame_name.g1_offset_steps))
-    add_lobe_to_saved_frame(damaged.record.frame_path, bench, damaged.record.g1_count,
+    damaged = min(walk_at_800, key=lambda frame: abs(frame.record.frame_name.edge_offset_steps))
+    add_lobe_to_saved_frame(damaged.record.frame_path, bench, damaged.record.edge_count,
                             damaged.record.triax_steps)
-    truth = bench.true_edge_nm(damaged.record.g1_count) + \
+    truth = bench.true_edge_nm(damaged.record.edge_count) + \
         bench.axis_error_nm(damaged.record.triax_steps)
     return bench, logs, damaged.record.file_key, truth
 
@@ -1133,7 +1133,7 @@ def stub_walk(changes_by_offset=None):
 
 
 def reasons_by_offset(flagged):
-    return {entry.frame.record.frame_name.g1_offset_steps: entry.reasons for entry in flagged}
+    return {entry.frame.record.frame_name.edge_offset_steps: entry.reasons for entry in flagged}
 
 
 def test_clean_frames_are_not_flagged_and_every_trigger_names_its_reason():
@@ -1176,7 +1176,7 @@ def test_one_bad_edge_among_the_five_of_a_walk_does_not_flag_its_good_neighbours
     for bad_offset in (-20, 0, 20):
         frames = [frame for frame in stub_walk({bad_offset: dict(edge_nm=805.7 + 2.0 -
                                                                    0.45 * bad_offset)})
-                  if abs(frame.record.frame_name.g1_offset_steps) != 30]
+                  if abs(frame.record.frame_name.edge_offset_steps) != 30]
         assert len(frames) == 5
         assert set(reasons_by_offset(frames_needing_review(frames))) == {bad_offset}
 
@@ -1514,7 +1514,7 @@ def test_bundle_copies_a_run_folder_session_and_its_fit_matches_the_original(wor
     player = RunFilePlayer(bench, workspace['data'], workspace['logs'], load_master(),
                            use_run_folders=True)
     grating_pair_at = lambda centre: run_files.GratingPair(
-        run_files.g2_steps_per_g1_step(load_master(), centre))
+        run_files.follower_steps_per_edge_step(load_master(), centre))
     logs = [player.play(run_files.edge_walk_lines((760, 800, 840), CHIP_PLACEMENT,
                                                   grating_pair_at, exposure_seconds=1.0),
                         'walk_20261201_100000.txt')]
@@ -1633,3 +1633,61 @@ def test_bundle_copies_the_master_the_run_logs_record(workspace):
     line_endings = choose_master([recorded_on_windows], candidate_paths=[newer, checked_out_here])
     assert line_endings.path == checked_out_here and line_endings.matches_the_logs
     assert 'line endings' in line_endings.note
+
+
+# ---------------------------------------------------------------------------- stage descriptions
+
+def test_stage_2_names_and_run_files_use_its_own_motors_and_move():
+    """DECISIONS §7: stage 2's frame names parse back to stage 2 with g3 offsets; a name with the
+    other stage's motor is not a frame of either; its run files move with 'sm', jog g3 with g4
+    following, and are named stage2_*.txt."""
+    from filter_calibration.stages import STAGE_1, STAGE_2
+    name = frame_names.edge_walk_name(800, -3, STAGE_2)
+    assert name == 's2edge_t800_g3m003'
+    parsed = frame_names.parse_frame_name(name)
+    assert (parsed.stage, parsed.kind, parsed.edge_offset_steps) == (2, frame_names.EDGE_WALK, -3)
+    assert frame_names.parse_frame_name('s2edge_t800_g1m003') is None
+    assert frame_names.parse_frame_name('s1edge_t800_g3m003') is None
+    assert frame_names.parse_frame_name(frame_names.edge_walk_name(800, 30, STAGE_2)).is_edge_free
+    assert not frame_names.parse_frame_name(frame_names.edge_walk_name(800, 4, STAGE_2)).is_edge_free
+
+    pair = run_files.GratingPair(-0.97, STAGE_2)
+    lines = run_files.edge_walk_lines([800], CHIP_PLACEMENT, lambda centre: pair, stage=STAGE_2)
+    assert 'sm 800' in lines and not any(line.startswith('sg ') for line in lines)
+    assert any(line.startswith('g3 ') for line in lines) and \
+        any(line.startswith('g4 ') for line in lines)
+    assert not any(line.split()[0] in ('g1', 'g2') for line in lines if line)
+    walk_names = [line.split()[1] for line in lines if line.startswith('filename ')]
+    assert walk_names[:9] == [frame_names.edge_walk_name(800, offset, STAGE_2)
+                              for offset in STAGE_2.walk_offsets_steps]
+    with pytest.raises(ValueError):
+        run_files.edge_walk_lines([800], CHIP_PLACEMENT, lambda centre: pair, stage=STAGE_1)
+    repeat = run_files.repeatability_lines(800, CHIP_PLACEMENT, stage=STAGE_2, cycles=1)
+    assert 'sm 720' in repeat and not any(line.startswith('sg ') for line in repeat)
+    assert set(run_files.run_file_names(STAGE_2).values()) == {
+        'stage2_edge_walk.txt', 'stage2_single_steps.txt', 'stage2_repeatability.txt',
+        'stage2_axis_references.txt'}
+
+
+def test_the_follower_ratio_and_limits_come_from_the_stage():
+    """Stage 2's pairing is d g4 / d g3 from manual_g3 and manual_g4 (about -0.97 in the master
+    in use); its slope limits are its own; stage 1's are the defaults."""
+    from filter_calibration.calibration_checks import EdgeCheckLimits, limits_for_stage
+    from filter_calibration.stages import STAGE_1, STAGE_2
+    master = load_master()
+    expected = master['manual_g4']['wl_to_g4'][0] / master['manual_g3']['wl_to_g3'][0]
+    assert run_files.follower_steps_per_edge_step(master, 800, STAGE_2) == \
+        pytest.approx(expected)
+    assert limits_for_stage(STAGE_1) == EdgeCheckLimits()
+    assert limits_for_stage(STAGE_2).slope_range_nm_per_step == (1.0, 4.0)
+
+
+def test_a_session_mixing_both_stages_is_refused():
+    from filter_calibration.analysis import stage_of_session
+    from filter_calibration.session import FramesFound
+    records = [SimpleNamespace(frame_name=frame_names.parse_frame_name(name))
+               for name in ('s1edge_t800_g1p000', 's2edge_t800_g3p000')]
+    with pytest.raises(ValueError, match='each stage on its own'):
+        stage_of_session(FramesFound(records=records))
+    assert stage_of_session(FramesFound(records=records[1:])).number == 2
+    assert stage_of_session(FramesFound()).number == 1

@@ -223,7 +223,8 @@ def fit_and_report(arguments, choose_manual_selections=None):
             print('Not applied: a gate check failed or there is no calibration to apply.')
         else:
             applied = apply_proposed_calibration(session_analysis.proposed, arguments.master,
-                                                 arguments.backup_directory, report_directory)
+                                                 arguments.backup_directory, report_directory,
+                                                 session_analysis.stage)
     print(write_report(report_directory, session_analysis, check_results, provenance_record,
                        applied), end='')
     if not arguments.no_plots:

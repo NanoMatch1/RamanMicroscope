@@ -1146,16 +1146,16 @@ def test_stage1_edge_walk_run_file_runs_end_to_end():
     frames_directory = _newest_run_frames_directory()
     for name in expected_names:
         assert os.path.exists(os.path.join(frames_directory, name, f'{name}_000000.npz')), name
-    final_offset = -stage1_run_files.EDGE_FREE_OFFSET_STEPS
+    final_offset = -stage1_run_files.STAGE_1.edge_free_offset_steps
     assert _g1_steps() == g1_at_centre + final_offset
-    assert _g2_steps() == g2_at_centre + pair.g2_offset(final_offset), "g2 follows g1"
+    assert _g2_steps() == g2_at_centre + pair.follower_offset(final_offset), "g2 follows g1"
 
 
 def test_stage1_run_files_approach_every_frame_from_below():
     """Each edge-walk frame (other than the edge-free ones) and each single step on the way up is
     reached by a positive g1 move, as the bench procedure needs for repeatable positions."""
     chip_placement = stage1_run_files.ChipPlacement(target_pixel=100, nm_per_pixel=0.08)
-    pair = stage1_run_files.GratingPair(g2_steps_per_g1_step=-0.97)
+    pair = stage1_run_files.GratingPair(follower_steps_per_edge_step=-0.97)
     for lines in (stage1_run_files.edge_walk_lines([760, 800], chip_placement,
                                                    lambda centre: pair),
                   stage1_run_files.single_step_lines(800, chip_placement, pair,
@@ -1173,7 +1173,7 @@ def test_stage1_run_files_keep_g2_matched_to_g1_at_every_frame():
     """g1 moved alone turns the beam leaving stage 1 and loses the light (2026-11-17), so at
     every frame g2 sits at round(ratio * g1 offset), including the edge-free frames."""
     chip_placement = stage1_run_files.ChipPlacement(target_pixel=100, nm_per_pixel=0.08)
-    pair = stage1_run_files.GratingPair(g2_steps_per_g1_step=-0.97)
+    pair = stage1_run_files.GratingPair(follower_steps_per_edge_step=-0.97)
     for lines in (stage1_run_files.edge_walk_lines([800], chip_placement,
                                                    lambda centre: pair),
                   stage1_run_files.single_step_lines(800, chip_placement, pair)):
@@ -1187,9 +1187,9 @@ def test_stage1_run_files_keep_g2_matched_to_g1_at_every_frame():
                 g2_offset += int(line.split()[1])
             elif line == 'acquire':
                 frames += 1
-                assert g2_offset == pair.g2_offset(g1_offset), (g1_offset, g2_offset)
+                assert g2_offset == pair.follower_offset(g1_offset), (g1_offset, g2_offset)
         assert frames > 0
-    ratio_at_800 = stage1_run_files.grating_pair_from_calibration(800).g2_steps_per_g1_step
+    ratio_at_800 = stage1_run_files.grating_pair_from_calibration(800).follower_steps_per_edge_step
     assert -1.1 < ratio_at_800 < -0.8, "the master calibration turns g2 against g1, about 1:1"
 
 
@@ -1329,7 +1329,7 @@ def test_stage1_g2_pinhole_workflow_recovers_the_simulated_offset():
         counts = microscope.get_all_motor_positions(report=False)
         return bench.image(counts['g1'], microscope.wavelength_axis,
                            interface.spectrometer.get_triax_steps(), image_height=scene.height,
-                           g2_count=counts['g2'])
+                           follower_count=counts['g2'])
 
     scene.override_scene = scene_now
     try:

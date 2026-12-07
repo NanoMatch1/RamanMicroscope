@@ -1,6 +1,8 @@
 """
-A stage 1 edge session analysed: every frame's edge, the axis corrections, the g1 calibration
-fit, and the statistics the gate checks and the report read.
+An edge session of one filter stage analysed: every frame's edge, the axis corrections, the
+edge-motor calibration fit, and the statistics the gate checks and the report read. The stage
+(stages.py) comes from the frames' names; the text below speaks of stage 1 (g1, g2 following,
+'sg'), and stage 2 is the same with g3, g4 and 'sm'.
 
 The g1 calibration puts the edge AT the 'sg' wavelength: g1_to_wl(count) is the wavelength on
 the edge at that g1 count, fitted to the edge walk (a polynomial in the absolute g1 count, as
@@ -34,8 +36,9 @@ from .edge_fit import EdgeFitSettings, analyse_edge_frame
 from .frame_names import (AXIS_REFERENCE, EDGE_WALK, G2_PINHOLE_SCAN, REFERENCE, REPEATABILITY,
                           SINGLE_STEP)
 from .manual_review import ManualSelectionError, fit_manual_selection
-from .run_files import g2_steps_per_g1_step
+from .run_files import follower_steps_per_edge_step
 from .session import load_frame
+from .stages import STAGE_1, STAGES
 
 TRIAX_MATCH_TOLERANCE_STEPS = 5     # an axis reference applies to frames this close in TRIAX steps
 CLOSED_FRAME_MAXIMUM_LIGHT_FRACTION = 0.3   # of the open frame's band light, to count as closed
@@ -95,17 +98,17 @@ class CentreSummary:
     residual_rms_nm: float = None
     width_mean_nm: float = None
     width_spread_nm: float = None
-    band_rows_per_g1_step: float = None     # g2 tracking: the band's row against g1
+    band_rows_per_edge_step: float = None   # the band's row against the edge motor
     triax_steps: int = None
     axis_correction_nm: float = None
-    master_count: float = None              # where the master calibration's sg puts g1
+    master_count: float = None              # where the master calibration puts the edge motor
     edge_at_master_count_nm: float = None   # the fitted edge there
-    count_for_edge_at_centre: float = None  # where the new calibration puts g1
+    count_for_edge_at_centre: float = None  # where the new calibration puts the edge motor
 
 
 @dataclass
 class SingleStepStatistics:
-    """One single-step run (one run log): g1 one step at a time up, then back down.
+    """One single-step run (one run log): the edge motor one step at a time up, then back down.
 
     A session can hold more than one run, and the runs share frame names, so each run is
     analysed on its own; pooled, their frames would interleave and look like a drive that
@@ -119,7 +122,7 @@ class SingleStepStatistics:
     step_sizes_nm: list
     reverse_offsets_nm: list            # way back down, minus the way-up line
     offset_from_walk_nm: float          # mean way-up residual against the walk's calibration
-    g1_offsets: list                    # every frame in order, way up then way back down
+    edge_offsets: list                  # every frame in order, way up then way back down
     edges_nm: list
     turn_index: int                     # the last way-up frame
 
@@ -153,13 +156,14 @@ class RepeatabilityStatistics:
 
 @dataclass
 class ProposedCalibration:
-    """The master calibration entries this session proposes, and the range they rest on."""
-    g1_to_wl: list
-    wl_to_g1: list
-    g2_to_wl: list
-    wl_to_g2: list
+    """The master calibration entries this session proposes, and the range they rest on: the
+    stage's edge motor (g1_to_wl and wl_to_g1 for stage 1) and its follower (g2)."""
+    edge_to_wl: list
+    wl_to_edge: list
+    follower_to_wl: list
+    wl_to_follower: list
     wavelength_range_nm: tuple
-    g2_fit_residual_steps: float
+    follower_fit_residual_steps: float
 
 
 @dataclass
@@ -173,7 +177,8 @@ class SessionAnalysis:
     single_step_runs: list = field(default_factory=list)  # SingleStepStatistics, by time
     repeatability: RepeatabilityStatistics = None
     proposed: ProposedCalibration = None
-    master: dict = field(default_factory=dict)      # the master's manual_g1 and manual_g2
+    master: dict = field(default_factory=dict)      # the master's entries for the stage's motors
+    stage: object = STAGE_1                         # stages.StageDescription
 
     def frames_of_kind(self, kind):
         return [frame for frame in self.frames if frame.record.frame_name.kind == kind]
@@ -181,7 +186,7 @@ class SessionAnalysis:
     def walk_frames_with_edges(self):
         return [frame for frame in self.frames_of_kind(EDGE_WALK)
                 if not frame.record.frame_name.is_edge_free and frame.edge is not None
-                and frame.record.g1_count is not None]
+                and frame.record.edge_count is not None]
 
 
 def _exposure_seconds(frame):
@@ -330,13 +335,13 @@ def apply_axis_corrections(frames, axis_references):
                 break
 
 
-def fit_g1_calibration(session_analysis):
+def fit_edge_calibration(session_analysis):
     """The edge against the absolute g1 count over the edge walk, and the inverse fit."""
     walk = session_analysis.walk_frames_with_edges()
     order = session_analysis.settings.calibration_order
     if len(walk) <= order + 1:
         return None, None
-    counts = [frame.record.g1_count for frame in walk]
+    counts = [frame.record.edge_count for frame in walk]
     edges = [frame.corrected_edge_nm for frame in walk]
     labels = [frame.record.name for frame in walk]
     return _fit_polynomial(counts, edges, labels, order), \
@@ -344,12 +349,14 @@ def fit_g1_calibration(session_analysis):
 
 
 def summarise_centres(session_analysis, inverse_fit):
-    master_wl_to_g1 = session_analysis.master.get('manual_g1', {}).get('wl_to_g1')
+    stage = session_analysis.stage
+    master_wl_to_edge = session_analysis.master.get(stage.edge_entry, {}).get(
+        f'wl_to_{stage.edge_motor}')
     summaries = []
     walk = session_analysis.walk_frames_with_edges()
     for centre in sorted({frame.record.frame_name.centre_nm for frame in walk}):
         centre_frames = [frame for frame in walk if frame.record.frame_name.centre_nm == centre]
-        offsets = [frame.record.frame_name.g1_offset_steps for frame in centre_frames]
+        offsets = [frame.record.frame_name.edge_offset_steps for frame in centre_frames]
         edges = [frame.corrected_edge_nm for frame in centre_frames]
         widths = [frame.edge.width_nm for frame in centre_frames]
         band_rows = [frame.result.band_row_at_centre for frame in centre_frames]
@@ -360,11 +367,11 @@ def summarise_centres(session_analysis, inverse_fit):
             slope_nm_per_step=float(line[0]) if line is not None else None,
             slope_uncertainty=slope_uncertainty, residual_rms_nm=residual_rms,
             width_mean_nm=float(np.mean(widths)), width_spread_nm=float(np.std(widths)),
-            band_rows_per_g1_step=float(row_line[0]) if row_line is not None else None,
+            band_rows_per_edge_step=float(row_line[0]) if row_line is not None else None,
             triax_steps=centre_frames[0].record.triax_steps,
             axis_correction_nm=centre_frames[0].axis_correction_nm)
-        if master_wl_to_g1 is not None and session_analysis.calibration is not None:
-            summary.master_count = float(np.polyval(master_wl_to_g1, centre))
+        if master_wl_to_edge is not None and session_analysis.calibration is not None:
+            summary.master_count = float(np.polyval(master_wl_to_edge, centre))
             summary.edge_at_master_count_nm = float(session_analysis.calibration(
                 summary.master_count))
             summary.count_for_edge_at_centre = _count_where(
@@ -387,7 +394,7 @@ def single_step_statistics(session_analysis):
 def _single_step_run(steps, calibration):
     steps = sorted(steps, key=lambda frame: (frame.record.frame_name.sequence,
                                              frame.record.acquired_at))
-    offsets = [frame.record.frame_name.g1_offset_steps for frame in steps]
+    offsets = [frame.record.frame_name.edge_offset_steps for frame in steps]
     edges = [frame.corrected_edge_nm for frame in steps]
     turn = int(np.argmax(offsets))
     way_up, way_down = steps[:turn + 1], steps[turn + 1:]
@@ -395,8 +402,8 @@ def _single_step_run(steps, calibration):
     up_edges = np.array(edges[:turn + 1])
     line = np.polyfit(up_offsets, up_edges, 1)
     residuals = up_edges - np.polyval(line, up_offsets)
-    walk_offsets = [frame.corrected_edge_nm - calibration(frame.record.g1_count)
-                    for frame in way_up if frame.record.g1_count is not None] \
+    walk_offsets = [frame.corrected_edge_nm - calibration(frame.record.edge_count)
+                    for frame in way_up if frame.record.edge_count is not None] \
         if calibration is not None else []
     return SingleStepStatistics(
         centre_nm=steps[0].record.frame_name.centre_nm,
@@ -407,9 +414,9 @@ def _single_step_run(steps, calibration):
         residual_max_nm=float(np.max(np.abs(residuals))),
         step_sizes_nm=[float(value) for value in np.diff(up_edges)],
         reverse_offsets_nm=[float(frame.corrected_edge_nm - np.polyval(
-            line, frame.record.frame_name.g1_offset_steps)) for frame in way_down],
+            line, frame.record.frame_name.edge_offset_steps)) for frame in way_down],
         offset_from_walk_nm=float(np.mean(walk_offsets)) if walk_offsets else None,
-        g1_offsets=[int(offset) for offset in offsets], edges_nm=[float(edge) for edge in edges],
+        edge_offsets=[int(offset) for offset in offsets], edges_nm=[float(edge) for edge in edges],
         turn_index=turn)
 
 
@@ -423,8 +430,8 @@ def repeatability_statistics(session_analysis):
         edges_by_kind.setdefault(frame.record.frame_name.visit_kind, []).append(
             (frame.record.name, frame.corrected_edge_nm))
     calibration = session_analysis.calibration
-    walk_offsets = [frame.corrected_edge_nm - calibration(frame.record.g1_count)
-                    for frame in visits if frame.record.g1_count is not None] \
+    walk_offsets = [frame.corrected_edge_nm - calibration(frame.record.edge_count)
+                    for frame in visits if frame.record.edge_count is not None] \
         if calibration is not None else []
     return RepeatabilityStatistics(
         centre_nm=visits[0].record.frame_name.centre_nm, edges_by_visit_kind=edges_by_kind,
@@ -432,44 +439,59 @@ def repeatability_statistics(session_analysis):
 
 
 def propose_calibration(session_analysis, inverse_fit):
-    """New g1 entries from the walk; g2 moved with g1 at the master's pairing ratio."""
-    master = session_analysis.master
+    """New edge-motor entries from the walk; the follower moved with the edge motor at the
+    master's pairing ratio (for stage 1: new g1 entries, g2 following)."""
+    master, stage = session_analysis.master, session_analysis.stage
     calibration = session_analysis.calibration
-    if calibration is None or inverse_fit is None or 'manual_g2' not in master:
+    if calibration is None or inverse_fit is None or stage.follower_entry not in master:
         return None
+    edge, follower = stage.edge_motor, stage.follower_motor
     edges = calibration.y_values
     wavelength_range = (float(min(edges)), float(max(edges)))
     wavelengths = np.linspace(*wavelength_range, 50)
-    old_g1 = np.polyval(master['manual_g1']['wl_to_g1'], wavelengths)
-    new_g1 = np.polyval(inverse_fit.coefficients, wavelengths)
-    ratios = np.array([g2_steps_per_g1_step(master, wavelength) for wavelength in wavelengths])
-    new_g2 = np.polyval(master['manual_g2']['wl_to_g2'], wavelengths) + ratios * (new_g1 - old_g1)
+    old_edge = np.polyval(master[stage.edge_entry][f'wl_to_{edge}'], wavelengths)
+    new_edge = np.polyval(inverse_fit.coefficients, wavelengths)
+    ratios = np.array([follower_steps_per_edge_step(master, wavelength, stage)
+                       for wavelength in wavelengths])
+    new_follower = np.polyval(master[stage.follower_entry][f'wl_to_{follower}'], wavelengths) \
+        + ratios * (new_edge - old_edge)
     order = session_analysis.settings.calibration_order
-    wl_to_g2 = np.polyfit(wavelengths, new_g2, order)
-    g2_to_wl = np.polyfit(new_g2, wavelengths, order)
-    residual = new_g2 - np.polyval(wl_to_g2, wavelengths)
+    wl_to_follower = np.polyfit(wavelengths, new_follower, order)
+    follower_to_wl = np.polyfit(new_follower, wavelengths, order)
+    residual = new_follower - np.polyval(wl_to_follower, wavelengths)
     return ProposedCalibration(
-        g1_to_wl=list(calibration.coefficients), wl_to_g1=list(inverse_fit.coefficients),
-        g2_to_wl=[float(value) for value in g2_to_wl],
-        wl_to_g2=[float(value) for value in wl_to_g2],
+        edge_to_wl=list(calibration.coefficients), wl_to_edge=list(inverse_fit.coefficients),
+        follower_to_wl=[float(value) for value in follower_to_wl],
+        wl_to_follower=[float(value) for value in wl_to_follower],
         wavelength_range_nm=wavelength_range,
-        g2_fit_residual_steps=float(np.max(np.abs(residual))))
+        follower_fit_residual_steps=float(np.max(np.abs(residual))))
+
+
+def stage_of_session(frames_found):
+    """The StageDescription of a session's frames (stage 1 when it has none). Raises ValueError
+    for a session that mixes the frames of both stages: each stage is calibrated on its own."""
+    numbers = sorted({record.frame_name.stage for record in frames_found.records})
+    if len(numbers) > 1:
+        raise ValueError(f'the run logs hold frames of stages {numbers}: analyse each stage '
+                         'on its own')
+    return STAGES[numbers[0]] if numbers else STAGE_1
 
 
 def analyse_session(frames_found, master_calibration, settings=AnalysisSettings(),
                     frame_loader=load_frame, manual_selections=None):
     """SessionAnalysis of a session read by session.read_session. manual_selections:
     {frame file key: manual_review.ManualSelection}, the frames to fit by hand."""
+    stage = stage_of_session(frames_found)
     session_analysis = SessionAnalysis(
-        settings=settings, frames_found=frames_found,
-        master={key: master_calibration[key] for key in ('manual_g1', 'manual_g2')
+        settings=settings, frames_found=frames_found, stage=stage,
+        master={key: master_calibration[key] for key in (stage.edge_entry, stage.follower_entry)
                 if key in master_calibration})
     session_analysis.frames = analyse_frames(frames_found, settings, frame_loader,
                                              manual_selections)
     session_analysis.axis_references = measure_axis_references(session_analysis.frames, settings,
                                                                frame_loader)
     apply_axis_corrections(session_analysis.frames, session_analysis.axis_references)
-    session_analysis.calibration, inverse_fit = fit_g1_calibration(session_analysis)
+    session_analysis.calibration, inverse_fit = fit_edge_calibration(session_analysis)
     session_analysis.centres = summarise_centres(session_analysis, inverse_fit)
     session_analysis.single_step_runs = single_step_statistics(session_analysis)
     session_analysis.repeatability = repeatability_statistics(session_analysis)

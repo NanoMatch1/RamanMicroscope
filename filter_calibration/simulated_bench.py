@@ -72,25 +72,25 @@ class SimulatedStage1Bench:
     def __post_init__(self):
         self._random = np.random.default_rng(self.random_seed)
 
-    def true_edge_nm(self, g1_count):
-        return float(np.polyval(self.true_g1_to_edge_nm, g1_count))
+    def true_edge_nm(self, edge_count):
+        return float(np.polyval(self.true_g1_to_edge_nm, edge_count))
 
-    def true_g2_centre(self, g1_count):
+    def true_g2_centre(self, edge_count):
         """The g2 count that points the beam (at the edge's wavelength) through the pinhole."""
-        return float(np.polyval(self.true_g1_to_g2_centre, g1_count))
+        return float(np.polyval(self.true_g1_to_g2_centre, edge_count))
 
-    def pointing_error_steps(self, g1_count, g2_count, true_wavelength_nm):
+    def pointing_error_steps(self, edge_count, follower_count, true_wavelength_nm):
         """Per wavelength, how many g2 steps the beam points away from the pinhole's centre."""
-        return g2_count - self.true_g2_centre(g1_count) + self.pointing_steps_per_nm * \
-            (np.asarray(true_wavelength_nm) - self.true_edge_nm(g1_count))
+        return follower_count - self.true_g2_centre(edge_count) + self.pointing_steps_per_nm * \
+            (np.asarray(true_wavelength_nm) - self.true_edge_nm(edge_count))
 
     def pinhole_transmission(self, pointing_error_steps):
         half_width = self.pinhole_width_steps / 2
         return ndtr((pointing_error_steps + half_width) / self.beam_sigma_steps) - \
             ndtr((pointing_error_steps - half_width) / self.beam_sigma_steps)
 
-    def image(self, g1_count, frame_axis_nm, triax_steps, image_height=1024, g2_count=None):
-        """The frame the CCD would read: (image_height, len(frame_axis_nm)) counts. g2_count
+    def image(self, edge_count, frame_axis_nm, triax_steps, image_height=1024, follower_count=None):
+        """The frame the CCD would read: (image_height, len(frame_axis_nm)) counts. follower_count
         matters only with the pointing model (true_g1_to_g2_centre)."""
         true_wavelength_nm = np.asarray(frame_axis_nm, dtype=float) - \
             self.axis_error_nm(triax_steps)
@@ -98,17 +98,17 @@ class SimulatedStage1Bench:
         if self.lamp == ARGON_MERCURY:
             light = self._argon_image(true_wavelength_nm, rows)
         else:
-            light = self._halogen_image(g1_count, true_wavelength_nm, rows, g2_count)
+            light = self._halogen_image(edge_count, true_wavelength_nm, rows, follower_count)
         noise = self._random.normal(0.0, self.noise_counts, light.shape)
         return (light + self.bias_counts + noise).astype(np.float32)
 
-    def _halogen_image(self, g1_count, true_wavelength_nm, rows, g2_count=None):
+    def _halogen_image(self, edge_count, true_wavelength_nm, rows, follower_count=None):
         edge_sigma_nm = self.edge_width_nm / GAUSSIAN_FWHM_PER_SIGMA
-        passed = ndtr((true_wavelength_nm - self.true_edge_nm(g1_count)) / edge_sigma_nm)
+        passed = ndtr((true_wavelength_nm - self.true_edge_nm(edge_count)) / edge_sigma_nm)
         lamp_spectrum = 1.0 + 0.002 * (true_wavelength_nm - 800.0)
         band_centre = self.band_row + self.band_rows_per_nm * (true_wavelength_nm - 800.0)
-        if self.true_g1_to_g2_centre is not None and g2_count is not None:
-            pointing = self.pointing_error_steps(g1_count, g2_count, true_wavelength_nm)
+        if self.true_g1_to_g2_centre is not None and follower_count is not None:
+            pointing = self.pointing_error_steps(edge_count, follower_count, true_wavelength_nm)
             band_centre = band_centre + self.band_rows_per_g2_step * pointing
             if self.pinhole_in:
                 passed = passed * self.pinhole_transmission(pointing)

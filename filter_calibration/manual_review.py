@@ -197,8 +197,8 @@ def _predicted_edge_nm(frame, others):
     if len(others) < MINIMUM_NEIGHBOURS_FOR_A_LINE:
         return None
     edges = np.array([other.edge.edge_nm for other in others])
-    own_offset = frame.record.frame_name.g1_offset_steps
-    offsets = [other.record.frame_name.g1_offset_steps for other in others]
+    own_offset = frame.record.frame_name.edge_offset_steps
+    offsets = [other.record.frame_name.edge_offset_steps for other in others]
     if own_offset is None or None in offsets or len(set(offsets)) < MINIMUM_NEIGHBOURS_FOR_A_LINE:
         return float(np.median(edges))
     slope, intercept, _, _ = theilslopes(edges, np.array(offsets, dtype=float))

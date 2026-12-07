@@ -1,5 +1,9 @@
 """
-The run files for calibrating g1 against the stage 1 cutoff edge, for the `runfile` command.
+The run files for calibrating a filter stage's edge motor against its cutoff edge, for the
+`runfile` command. Every writer takes the stage (stages.py); the text below describes stage 1
+(g1, g2 following, 'sg', files stage1_*.txt). Stage 2's files (stage2_*.txt) are the same with
+g3, g4 following, 'sm' (which moves g3 and g4 only) and the stage's own offsets and set-up; the
+g2 pinhole scans are stage 1's only.
 
 What is measured: the stage 1 edge (the laser-injection mirror's cleaved edge) seen on the CCD
 through a broadband lamp spectrum, as g1 turns. The edge position against g1 steps calibrates g1;
@@ -83,40 +87,42 @@ import numpy as np
 from .frame_names import (PINHOLE_POSITIONS, START_VISIT, STILL_VISIT, axis_reference_name,
                           edge_walk_name, g2_pinhole_scan_name, gratings_visit,
                           repeatability_name, single_step_name, triax_visit)
+from .stages import STAGE_1, STAGES
 
 REPOSITORY_DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUTPUT_DIRECTORY = os.path.join(REPOSITORY_DIRECTORY, 'data', 'runfiles')
 DEFAULT_TRIAX_CENTRES_NM = (720, 760, 800, 840, 880, 920, 960)
-DEFAULT_EDGE_OFFSETS_STEPS = (-20, -10, 0, 10, 20)
-EDGE_FREE_OFFSET_STEPS = 150        # about 67 nm of g1: well off the +/-40 nm chip window
 CHIP_CENTRE_PIXEL = 512             # PIXIS 1024 columns
 MICROSCOPE_CONFIG_PATH = os.path.join(REPOSITORY_DIRECTORY, 'microscope_config.json')
 MASTER_CALIBRATION_PATH = os.path.join(REPOSITORY_DIRECTORY, 'calibration',
                                        'master_calibration_microsteps_32.json')
 APPROACH_STEPS = 10                 # every frame position is reached by a positive move
-SINGLE_STEP_HALF_RANGE = 20
 SINGLE_STEP_REVERSE_STEPS = 5
 REPEATABILITY_AWAY_CENTRES_NM = (720, 920)    # the ends of the edge walk: one below, one above
 REPEATABILITY_CYCLES = 3
 DEFAULT_G2_CENTRES_NM = (760, 840, 920)
 G2_SCAN_HALF_RANGE_STEPS = 25
 G2_SCAN_STEP = 1
-WIDE_SLIT_SET_UP = 'Lamp at the sample, laser off, stage 2 intermediate slit removed, ' \
-                   'TRIAX slit ~500 um.'
 PINHOLE_SET_UP = 'As the edge walk (halogen lamp, laser off, stage 2 intermediate slit out, ' \
                  'TRIAX slit ~500 um), plus a ~1 mm pinhole {position}; camera reading the ' \
                  'whole sensor (no ROI).'
 ARGON_SET_UP = 'Ar-Hg lamp in place of the halogen, laser off, TRIAX slit ~50 um (set by hand ' \
                'first: men moves it by a relative amount).'
 
-RUN_FILE_NAMES = {
-    'edge_walk': 'stage1_edge_walk.txt',
-    'single_steps': 'stage1_single_steps.txt',
-    'repeatability': 'stage1_repeatability.txt',
-    'axis_references': 'stage1_axis_references.txt',
-    'g2_pinhole_stage2': 'stage1_g2_pinhole_stage2.txt',
-    'g2_pinhole_stage1': 'stage1_g2_pinhole_stage1.txt',
-}
+EDGE_RUN_KINDS = ('edge_walk', 'single_steps', 'repeatability', 'axis_references')
+
+
+def run_file_names(stage=STAGE_1):
+    """{kind: run file name} for a stage ('stage1_edge_walk.txt', ...); the g2 pinhole scans
+    are stage 1's only."""
+    names = {kind: f'{stage.name}_{kind}.txt' for kind in EDGE_RUN_KINDS}
+    if stage is STAGE_1:
+        names.update({f'g2_pinhole_{pinhole}': f'stage1_g2_pinhole_{pinhole}.txt'
+                      for pinhole in PINHOLE_POSITIONS})
+    return names
+
+
+RUN_FILE_NAMES = run_file_names(STAGE_1)
 
 
 def frame_lines(file_name):
@@ -124,17 +130,22 @@ def frame_lines(file_name):
     return ['allmotors', f'filename {file_name}', 'acquire']
 
 
-G2_FOLLOWS_G1 = 'g2 follows every g1 move (ratio from the master calibration).'
 G2_MOVES_ALONE = 'g1 stays where sg puts it; g2 alone moves.'
 
 
-def header_lines(title, exposure_seconds, set_up=WIDE_SLIT_SET_UP, motion=G2_FOLLOWS_G1):
-    """Comment lines, the exposure if given, and 'ren' so the run log records the slit width."""
+def follower_follows_text(stage):
+    return (f'{stage.follower_motor} follows every {stage.edge_motor} move (ratio from the master '
+            'calibration).')
+
+
+def header_lines(title, exposure_seconds, set_up=None, motion=None, stage=STAGE_1):
+    """Comment lines, the exposure if given, and 'ren' so the run log records the slit width.
+    set_up and motion default to the stage's set-up and its follower following."""
     lines = [f'# {title}',
              '# Written by python -m filter_calibration plan; procedure in '
-             'docs/stage1_edge_measurement.md.',
-             f'# {set_up}',
-             f'# {motion}']
+             f'{stage.procedure_document}.',
+             f'# {set_up if set_up is not None else stage.set_up}',
+             f'# {motion if motion is not None else follower_follows_text(stage)}']
     if exposure_seconds is not None:
         lines += [f'acqtime {exposure_seconds}', 'nframe 1']
     return lines + ['ren']
@@ -172,16 +183,18 @@ class CopiedTriaxPositions:
 
 def read_triax_positions(run_file_lines):
     """{centre nm: st wavelength} from the lines of an edge walk run file: each 'st <nm>' that is
-    directly followed by 'sg <centre>' (the walk's 'centre_lines'; the repeatability file's
-    away-and-back 'st' pairs have no 'sg' and are not read). Comments and blank lines are
+    directly followed by a stage's move ('sg <centre>' or 'sm <centre>': the walk's
+    'centre_lines'; the repeatability file's away-and-back 'st' pairs have none and are not
+    read). Comments and blank lines are
     skipped. A centre listed twice with different values is an error."""
     commands = [line.strip() for line in run_file_lines
                 if line.strip() and not line.strip().startswith('#')]
     positions = {}
     for command, next_command in zip(commands, commands[1:]):
         command_parts, next_parts = command.split(), next_command.split()
-        if command_parts[0] != 'st' or len(command_parts) != 2 or next_parts[0] != 'sg' \
-                or len(next_parts) != 2:
+        move_commands = {stage.move_command for stage in STAGES.values()}
+        if command_parts[0] != 'st' or len(command_parts) != 2 or \
+                next_parts[0] not in move_commands or len(next_parts) != 2:
             continue
         centre_nm, st_nm = int(float(next_parts[1])), float(command_parts[1])
         if positions.setdefault(centre_nm, st_nm) != st_nm:
@@ -202,54 +215,73 @@ def chip_placement_from_files(config_path=MICROSCOPE_CONFIG_PATH,
 
 @dataclass(frozen=True)
 class GratingPair:
-    """How g2 follows g1 so the pair stays matched: g2 offset = round(ratio * g1 offset)."""
-    g2_steps_per_g1_step: float
+    """How a stage's follower motor follows its edge motor so the pair stays matched:
+    follower offset = round(ratio * edge offset)."""
+    follower_steps_per_edge_step: float
+    stage: object = STAGE_1
 
-    def g2_offset(self, g1_offset):
-        return round(self.g2_steps_per_g1_step * g1_offset)
+    def follower_offset(self, edge_offset):
+        return round(self.follower_steps_per_edge_step * edge_offset)
 
-    def move_lines(self, g1_from, g1_to):
-        """Jog lines taking g1 from one offset to another, with g2 following (g1 first, so
-        the edge position is reached the same way; no g2 line when it does not move)."""
-        lines = [f'g1 {g1_to - g1_from}']
-        g2_move = self.g2_offset(g1_to) - self.g2_offset(g1_from)
-        if g2_move:
-            lines.append(f'g2 {g2_move}')
+    def move_lines(self, edge_from, edge_to):
+        """Jog lines taking the edge motor from one offset to another, with the follower
+        following (the edge motor first, so the edge position is reached the same way; no
+        follower line when it does not move)."""
+        lines = [f'{self.stage.edge_motor} {edge_to - edge_from}']
+        follower_move = self.follower_offset(edge_to) - self.follower_offset(edge_from)
+        if follower_move:
+            lines.append(f'{self.stage.follower_motor} {follower_move}')
         return lines
 
 
-def g2_steps_per_g1_step(calibration, wavelength_nm):
-    """d g2 / d g1 at a fixed wavelength, from a master calibration's wl_to_g1 and wl_to_g2."""
-    g1_steps_per_nm = np.polyval(np.polyder(calibration['manual_g1']['wl_to_g1']), wavelength_nm)
-    g2_steps_per_nm = np.polyval(np.polyder(calibration['manual_g2']['wl_to_g2']), wavelength_nm)
-    return float(g2_steps_per_nm / g1_steps_per_nm)
+def follower_steps_per_edge_step(calibration, wavelength_nm, stage=STAGE_1):
+    """d follower / d edge motor at a fixed wavelength (d g2 / d g1 for stage 1), from a master
+    calibration's wl_to_<edge> and wl_to_<follower>."""
+    edge, follower = stage.edge_motor, stage.follower_motor
+    edge_steps_per_nm = np.polyval(np.polyder(calibration[stage.edge_entry][f'wl_to_{edge}']),
+                                   wavelength_nm)
+    follower_steps_per_nm = np.polyval(
+        np.polyder(calibration[stage.follower_entry][f'wl_to_{follower}']), wavelength_nm)
+    return float(follower_steps_per_nm / edge_steps_per_nm)
 
 
-def grating_pair_from_calibration(centre_nm, calibration_path=MASTER_CALIBRATION_PATH):
+def grating_pair_from_calibration(centre_nm, calibration_path=MASTER_CALIBRATION_PATH,
+                                  stage=STAGE_1):
     """The GratingPair at one wavelength, from the master calibration."""
     with open(calibration_path) as file:
         calibration = json.load(file)
-    return GratingPair(g2_steps_per_g1_step(calibration, centre_nm))
+    return GratingPair(follower_steps_per_edge_step(calibration, centre_nm, stage), stage)
 
 
-def centre_lines(centre_nm, chip_placement):
-    """Put the centre wavelength mid-chip and every grating at it; log the TRIAX steps."""
+def centre_lines(centre_nm, chip_placement, stage=STAGE_1):
+    """Put the centre wavelength mid-chip and the stage's gratings at it ('sg' moves all four,
+    'sm' stage 2's); log the TRIAX steps."""
     return [f'st {chip_placement.st_wavelength_for_chip_centre(centre_nm):.1f}',
-            f'sg {centre_nm}', 'rg']
+            f'{stage.move_command} {centre_nm}', 'rg']
+
+
+def _pair_of_stage(pair, stage):
+    if pair.stage is not stage:
+        raise ValueError(f'a {pair.stage.name} GratingPair given for {stage.name} run files')
+    return pair
 
 
 def edge_walk_lines(triax_centres_nm, chip_placement, grating_pair_at,
-                    edge_offsets_steps=DEFAULT_EDGE_OFFSETS_STEPS, exposure_seconds=None):
-    """Run file lines for the edge walk: at each centre, frames at each g1 offset (ascending,
-    each reached from below), then one edge-free frame each side. grating_pair_at(centre_nm)
-    gives the GratingPair by which g2 follows g1 at that centre."""
-    offsets = sorted(edge_offsets_steps)
-    lines = header_lines('Stage 1 edge walk: g1 offsets at each TRIAX centre', exposure_seconds)
+                    edge_offsets_steps=None, exposure_seconds=None, stage=STAGE_1):
+    """Run file lines for the edge walk: at each centre, frames at each edge-motor offset
+    (ascending, each reached from below; default the stage's walk_offsets_steps), then one
+    edge-free frame each side. grating_pair_at(centre_nm) gives the GratingPair by which the
+    follower follows the edge motor at that centre."""
+    edge, follower = stage.edge_motor, stage.follower_motor
+    offsets = sorted(edge_offsets_steps if edge_offsets_steps is not None
+                     else stage.walk_offsets_steps)
+    lines = header_lines(f'Stage {stage.number} edge walk: {edge} offsets at each TRIAX centre',
+                         exposure_seconds, stage=stage)
     for centre_nm in triax_centres_nm:
-        pair = grating_pair_at(centre_nm)
-        lines += ['', f'# Centre {centre_nm} nm (g2 follows at {pair.g2_steps_per_g1_step:.3f} '
-                      'steps per g1 step)']
-        lines += centre_lines(centre_nm, chip_placement)
+        pair = _pair_of_stage(grating_pair_at(centre_nm), stage)
+        lines += ['', f'# Centre {centre_nm} nm ({follower} follows at '
+                      f'{pair.follower_steps_per_edge_step:.3f} steps per {edge} step)']
+        lines += centre_lines(centre_nm, chip_placement, stage)
         lines += pair.move_lines(0, offsets[0] - APPROACH_STEPS)
         lines += pair.move_lines(offsets[0] - APPROACH_STEPS, offsets[0])
         position = offsets[0]
@@ -257,73 +289,83 @@ def edge_walk_lines(triax_centres_nm, chip_placement, grating_pair_at,
             if offset != position:
                 lines += pair.move_lines(position, offset)
                 position = offset
-            lines += frame_lines(edge_walk_name(centre_nm, offset))
-        for edge_free_offset in (EDGE_FREE_OFFSET_STEPS, -EDGE_FREE_OFFSET_STEPS):
+            lines += frame_lines(edge_walk_name(centre_nm, offset, stage))
+        for edge_free_offset in (stage.edge_free_offset_steps, -stage.edge_free_offset_steps):
             lines += pair.move_lines(position, edge_free_offset)
             position = edge_free_offset
-            lines += frame_lines(edge_walk_name(centre_nm, edge_free_offset))
+            lines += frame_lines(edge_walk_name(centre_nm, edge_free_offset, stage))
     return lines
 
 
-def single_step_lines(centre_nm, chip_placement, grating_pair,
-                      half_range_steps=SINGLE_STEP_HALF_RANGE,
-                      reverse_steps=SINGLE_STEP_REVERSE_STEPS, exposure_seconds=None):
-    """Run file lines for single g1 steps over -half_range..+half_range from below, then
-    reverse_steps single steps back down, with g2 following by grating_pair. Names carry a
-    sequence number, since the way back revisits positions."""
-    lines = header_lines(f'Stage 1 single g1 steps at {centre_nm} nm, then back down',
-                         exposure_seconds)
-    lines += ['', f'# g2 follows at {grating_pair.g2_steps_per_g1_step:.3f} steps per g1 step']
-    lines += centre_lines(centre_nm, chip_placement)
+def single_step_lines(centre_nm, chip_placement, grating_pair, half_range_steps=None,
+                      reverse_steps=SINGLE_STEP_REVERSE_STEPS, exposure_seconds=None,
+                      stage=STAGE_1):
+    """Run file lines for single edge-motor steps over -half_range..+half_range from below
+    (default the stage's single_step_half_range_steps), then reverse_steps single steps back
+    down, with the follower following by grating_pair. Names carry a sequence number, since the
+    way back revisits positions."""
+    edge, follower = stage.edge_motor, stage.follower_motor
+    grating_pair = _pair_of_stage(grating_pair, stage)
+    if half_range_steps is None:
+        half_range_steps = stage.single_step_half_range_steps
+    lines = header_lines(f'Stage {stage.number} single {edge} steps at {centre_nm} nm, then back '
+                         'down', exposure_seconds, stage=stage)
+    lines += ['', f'# {follower} follows at {grating_pair.follower_steps_per_edge_step:.3f} '
+                  f'steps per {edge} step']
+    lines += centre_lines(centre_nm, chip_placement, stage)
     lines += grating_pair.move_lines(0, -half_range_steps - APPROACH_STEPS)
     lines += grating_pair.move_lines(-half_range_steps - APPROACH_STEPS, -half_range_steps)
     position = -half_range_steps
     moves = [1] * (2 * half_range_steps) + [-1] * reverse_steps
     sequence = 0
-    lines += frame_lines(single_step_name(centre_nm, sequence, position))
+    lines += frame_lines(single_step_name(centre_nm, sequence, position, stage))
     for move in moves:
         lines += grating_pair.move_lines(position, position + move)
         position += move
         sequence += 1
-        lines += frame_lines(single_step_name(centre_nm, sequence, position))
+        lines += frame_lines(single_step_name(centre_nm, sequence, position, stage))
     return lines
 
 
 def repeatability_lines(centre_nm, chip_placement, away_centres_nm=REPEATABILITY_AWAY_CENTRES_NM,
-                        cycles=REPEATABILITY_CYCLES, exposure_seconds=None):
+                        cycles=REPEATABILITY_CYCLES, exposure_seconds=None, stage=STAGE_1):
     """Run file lines for returning to one centre in different ways, one thing moved per frame.
 
     A start frame, then in each cycle: a frame with nothing moved; for each away centre, the
-    TRIAX alone there and back, then a frame; for each away centre, the gratings alone ('sg')
-    there and back, then a frame. g1 and g2 stay where 'sg' puts them (no offsets), so 'sg'
-    alone sets them. 'rg' after each TRIAX return logs its steps."""
+    TRIAX alone there and back, then a frame; for each away centre, the stage's gratings alone
+    (its move command, 'sg' or 'sm') there and back, then a frame. The gratings stay where that
+    move puts them (no offsets), so it alone sets them. 'rg' after each TRIAX return logs its
+    steps."""
+    move = stage.move_command
     centre_st_nm = chip_placement.st_wavelength_for_chip_centre(centre_nm)
-    lines = header_lines(f'Stage 1 edge repeatability at {centre_nm} nm: one thing moved per '
-                         'frame', exposure_seconds)
-    lines += ['', '# Start'] + centre_lines(centre_nm, chip_placement)
-    lines += frame_lines(repeatability_name(centre_nm, 0, START_VISIT))
+    lines = header_lines(f'Stage {stage.number} edge repeatability at {centre_nm} nm: one thing '
+                         'moved per frame', exposure_seconds, stage=stage)
+    lines += ['', '# Start'] + centre_lines(centre_nm, chip_placement, stage)
+    lines += frame_lines(repeatability_name(centre_nm, 0, START_VISIT, stage))
     for cycle in range(1, cycles + 1):
         lines += ['', f'# Cycle {cycle}']
-        lines += frame_lines(repeatability_name(centre_nm, cycle, STILL_VISIT))
+        lines += frame_lines(repeatability_name(centre_nm, cycle, STILL_VISIT, stage))
         for away_nm in away_centres_nm:
             lines += [f'st {chip_placement.st_wavelength_for_chip_centre(away_nm):.1f}',
                       f'st {centre_st_nm:.1f}', 'rg']
-            lines += frame_lines(repeatability_name(centre_nm, cycle, triax_visit(away_nm)))
+            lines += frame_lines(repeatability_name(centre_nm, cycle, triax_visit(away_nm),
+                                                    stage))
         for away_nm in away_centres_nm:
-            lines += [f'sg {away_nm}', f'sg {centre_nm}']
-            lines += frame_lines(repeatability_name(centre_nm, cycle, gratings_visit(away_nm)))
+            lines += [f'{move} {away_nm}', f'{move} {centre_nm}']
+            lines += frame_lines(repeatability_name(centre_nm, cycle, gratings_visit(away_nm),
+                                                    stage))
     return lines
 
 
-def axis_reference_lines(triax_centres_nm, chip_placement, exposure_seconds=None):
+def axis_reference_lines(triax_centres_nm, chip_placement, exposure_seconds=None, stage=STAGE_1):
     """Run file lines for one Ar-Hg frame at each centre's TRIAX position (the gratings do not
     matter: the lamp light reaches the TRIAX without passing the edge, RAM-F5)."""
     lines = header_lines('Ar-Hg axis references at each centre\'s TRIAX position',
-                         exposure_seconds, set_up=ARGON_SET_UP)
+                         exposure_seconds, set_up=ARGON_SET_UP, stage=stage)
     for centre_nm in triax_centres_nm:
         lines += ['', f'# Centre {centre_nm} nm',
                   f'st {chip_placement.st_wavelength_for_chip_centre(centre_nm):.1f}', 'rg']
-        lines += frame_lines(axis_reference_name(centre_nm))
+        lines += frame_lines(axis_reference_name(centre_nm, stage))
     return lines
 
 
@@ -366,8 +408,10 @@ def write_all_run_files(output_directory, centres_nm, single_step_centre_nm,
                         grating_pair_at=grating_pair_from_calibration,
                         g2_centres_nm=DEFAULT_G2_CENTRES_NM,
                         g2_half_range_steps=G2_SCAN_HALF_RANGE_STEPS, g2_step=G2_SCAN_STEP,
-                        g2_exposure_seconds=None, triax_positions_from=None):
-    """Write every run file (RUN_FILE_NAMES); returns {kind: path}.
+                        g2_exposure_seconds=None, triax_positions_from=None, stage=STAGE_1):
+    """Write every run file of a stage (run_file_names(stage)); returns {kind: path}.
+    grating_pair_at(centre_nm, stage) gives the follower's pairing; the g2 pinhole scans are
+    written for stage 1 only.
 
     triax_positions_from: path of an edge walk run file whose 'st' values every file copies (see
     the module docstring). It is read whole before anything is written, so it may be the walk
@@ -377,25 +421,29 @@ def write_all_run_files(output_directory, centres_nm, single_step_centre_nm,
         with open(triax_positions_from) as walk_file:
             copied_positions = read_triax_positions(walk_file.read().splitlines())
         chip_placement = CopiedTriaxPositions(copied_positions, chip_placement)
+    pair_at = lambda centre_nm: grating_pair_at(centre_nm, stage=stage)    # noqa: E731
     run_file_lines = {
-        'edge_walk': edge_walk_lines(centres_nm, chip_placement, grating_pair_at,
-                                     exposure_seconds=exposure_seconds),
+        'edge_walk': edge_walk_lines(centres_nm, chip_placement, pair_at,
+                                     exposure_seconds=exposure_seconds, stage=stage),
         'single_steps': single_step_lines(single_step_centre_nm, chip_placement,
-                                          grating_pair_at(single_step_centre_nm),
-                                          exposure_seconds=exposure_seconds),
+                                          pair_at(single_step_centre_nm),
+                                          exposure_seconds=exposure_seconds, stage=stage),
         'repeatability': repeatability_lines(repeatability_centre_nm, chip_placement,
                                              cycles=repeatability_cycles,
-                                             exposure_seconds=exposure_seconds),
+                                             exposure_seconds=exposure_seconds, stage=stage),
         'axis_references': axis_reference_lines(centres_nm, chip_placement,
-                                                exposure_seconds=axis_exposure_seconds),
+                                                exposure_seconds=axis_exposure_seconds,
+                                                stage=stage),
     }
-    for pinhole in PINHOLE_POSITIONS:
-        run_file_lines[f'g2_pinhole_{pinhole}'] = g2_pinhole_scan_lines(
-            pinhole, g2_centres_nm, chip_placement, g2_half_range_steps, g2_step,
-            exposure_seconds=g2_exposure_seconds)
+    if stage is STAGE_1:
+        for pinhole in PINHOLE_POSITIONS:
+            run_file_lines[f'g2_pinhole_{pinhole}'] = g2_pinhole_scan_lines(
+                pinhole, g2_centres_nm, chip_placement, g2_half_range_steps, g2_step,
+                exposure_seconds=g2_exposure_seconds)
+    names = run_file_names(stage)
     paths = {}
     for kind, lines in run_file_lines.items():
-        paths[kind] = os.path.join(output_directory, RUN_FILE_NAMES[kind])
+        paths[kind] = os.path.join(output_directory, names[kind])
         write_run_file(lines, paths[kind])
     if triax_positions_from is not None:
         copied_text = ', '.join(f'{centre} nm -> st {st_nm:.1f}' for centre, st_nm

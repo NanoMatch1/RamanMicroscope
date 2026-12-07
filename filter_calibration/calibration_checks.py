@@ -1,5 +1,6 @@
 """
-Gates: is this g1 calibration good enough to apply, and if not, what is most likely wrong?
+Gates: is this edge calibration (g1 for stage 1, g3 for stage 2) good enough to apply, and if not,
+what is most likely wrong?
 
 Every check is a function registered with @edge_calibration_check; the registry is the only list
 of checks, and the report and `--apply` (which refuses on any FAIL) run whatever is registered.
@@ -14,13 +15,14 @@ instrument. Limits live in EdgeCheckLimits; the values come from the 2026-11-18 
 Pure: reads a SessionAnalysis.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from wavelength_calibration.calibration_checks import FAIL, PASS, WARN, CheckResult
 
 from .frame_names import EDGE_WALK, REPEATABILITY, SINGLE_STEP
+from .stages import STAGE_1
 
 EDGE_CHECK_REGISTRY = []
 
@@ -67,8 +69,19 @@ def run_registered_checks(registry, analysis, limits):
     return results
 
 
-def run_edge_checks(session_analysis, limits=EdgeCheckLimits()):
-    """Every registered edge check."""
+def limits_for_stage(stage):
+    """EdgeCheckLimits with the stage's overrides (stages.StageDescription.limit_overrides)."""
+    return replace(EdgeCheckLimits(), **stage.limit_overrides)
+
+
+def _stage_of(session_analysis):
+    return getattr(session_analysis, 'stage', STAGE_1)
+
+
+def run_edge_checks(session_analysis, limits=None):
+    """Every registered edge check, with the limits of the session's stage unless given."""
+    if limits is None:
+        limits = limits_for_stage(_stage_of(session_analysis))
     return run_registered_checks(EDGE_CHECK_REGISTRY, session_analysis, limits)
 
 
@@ -129,13 +142,28 @@ def check_edges_found(session_analysis, limits):
                                                     if thin else ''),
         [f'no edge: {", ".join(missing)}'],
         likely_causes=['no light at that centre (lamp or camera range; 960 nm had none on '
-                       '2026-11-18)', 'the edge is off the chip at that g1 offset'],
+                       '2026-11-18)', f'the edge is off the chip at that '
+                       f'{_stage_of(session_analysis).edge_motor} offset'],
         what_to_try=['look at the frame; if the lamp does not reach there, drop that centre '
                      '(--centres when writing the run files)'])
 
 
-@edge_calibration_check('edge moves with g1')
-def check_edge_moves_with_g1(session_analysis, limits):
+EDGE_STILL_CAUSES = {
+    1: ['stage 2\'s intermediate slit is in: its edge hides stage 1\'s, and the edge hardly '
+        'moves with g1 (2026-11-17)'],
+    2: ['stage 2\'s intermediate slit is out, so stage 2 has no edge to move',
+        'the lamp light does not reach stage 2 along its axis (the irises)'],
+}
+EDGE_STILL_REMEDIES = {
+    1: ['take the intermediate slit out and repeat the walk'],
+    2: ['put the intermediate slit in, check the lamp through both irises, and repeat the walk'],
+}
+
+
+@edge_calibration_check('edge moves with the edge motor')
+def check_edge_moves_with_edge_motor(session_analysis, limits):
+    stage = _stage_of(session_analysis)
+    name = f'edge moves with {stage.edge_motor}'
     low, high = limits.slope_range_nm_per_step
     out_of_range = [summary for summary in session_analysis.centres
                     if summary.slope_nm_per_step is None or
@@ -146,15 +174,12 @@ def check_edge_moves_with_g1(session_analysis, limits):
     if not session_analysis.centres:
         return None
     if not out_of_range:
-        return CheckResult('edge moves with g1', PASS,
-                           f'slopes {low} to {high} nm/step at every centre ({text})')
+        return CheckResult(name, PASS, f'slopes {low} to {high} nm/step at every centre ({text})')
     return CheckResult(
-        'edge moves with g1', FAIL, f'{len(out_of_range)} centres outside {low} to {high} '
-                                     'nm/step', [text],
-        likely_causes=['stage 2\'s intermediate slit is in: its edge hides stage 1\'s, and the '
-                       'edge hardly moves with g1 (2026-11-17)',
-                       'the frames at that centre are not an edge walk'],
-        what_to_try=['take the intermediate slit out and repeat the walk'])
+        name, FAIL, f'{len(out_of_range)} centres outside {low} to {high} nm/step', [text],
+        likely_causes=EDGE_STILL_CAUSES[stage.number]
+        + ['the frames at that centre are not an edge walk'],
+        what_to_try=EDGE_STILL_REMEDIES[stage.number])
 
 
 @edge_calibration_check('calibration fit residual')
@@ -378,7 +403,8 @@ def check_repeatability(session_analysis, limits):
         likely_causes=['spread in the still frames: the lamp, the cards or temperature drifted',
                        'spread after the TRIAX alone moved: the TRIAX does not return to the '
                        'same angle (the frame\'s axis moves)',
-                       'spread after the gratings alone moved: g1 does not return'],
+                       'spread after the gratings alone moved: '
+                       f'{_stage_of(session_analysis).edge_motor} does not return'],
         what_to_try=['the visit kind with the spread is the part to look at'])
 
 
@@ -401,8 +427,9 @@ def check_between_runs(session_analysis, limits):
     return CheckResult(
         'between runs', WARN, f'other runs against the walk fit: {text} (warn > '
                               f'{limits.between_runs_warn_nm})',
-        likely_causes=['the TRIAX or g1 did not return to the same place between runs (the '
-                       'repeatability run says which)', 'drift between the runs'],
+        likely_causes=[f'the TRIAX or {_stage_of(session_analysis).edge_motor} did not return '
+                       'to the same place between runs (the repeatability run says which)',
+                       'drift between the runs'],
         what_to_try=['compare with the repeatability frames before applying'])
 
 
@@ -413,14 +440,17 @@ def check_count_shift(session_analysis, limits):
               if summary.count_for_edge_at_centre is not None and summary.master_count is not None]
     if not shifts:
         return None
+    edge = _stage_of(session_analysis).edge_motor
     text = ', '.join(f'{centre}: {shift:+.1f}' for centre, shift in shifts)
     largest = max(abs(shift) for _, shift in shifts)
     if largest <= limits.count_shift_warn_steps:
         return CheckResult('change from the master calibration', PASS,
-                           f'g1 count shifts {text} steps')
+                           f'{edge} count shifts {text} steps')
     return CheckResult(
         'change from the master calibration', WARN,
-        f'largest g1 shift {largest:.1f} steps (warn > {limits.count_shift_warn_steps})', [text],
-        likely_causes=['the g1 motor was re-homed or referenced since the master calibration',
+        f'largest {edge} shift {largest:.1f} steps (warn > {limits.count_shift_warn_steps})',
+        [text],
+        likely_causes=[f'the {edge} motor was re-homed or referenced since the master '
+                       'calibration',
                        'the frames are not where the logs say'],
         what_to_try=['check allmotors in the run log against the frames'])

@@ -55,11 +55,11 @@ def frame_rows(session_analysis):
         for record, frame_light in zip(scan.records, light):
             rows.append({
                 'name': record.name, 'index': record.index, 'acquired_at': record.acquired_at,
-                'g1_count': record.g1_count, 'g2_count': record.g2_count,
+                'g1_count': record.edge_count, 'g2_count': record.follower_count,
                 'triax_steps': record.triax_steps, 'slit_width_um': record.slit_width_um,
                 'frame_path': record.frame_path,
                 'light': float(frame_light) if frame_light is not None else None,
-                'band_row': scan.band_track.row(record.g2_count)
+                'band_row': scan.band_track.row(record.follower_count)
                 if scan.band_track is not None else None})
     return rows
 

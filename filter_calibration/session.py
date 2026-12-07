@@ -35,6 +35,7 @@ import numpy as np
 from wavelength_calibration.run_frames import find_run_frames_directory, is_inside_run_folder
 
 from .frame_names import parse_frame_name
+from .stages import STAGES
 
 
 @dataclass(frozen=True)
@@ -60,12 +61,19 @@ class FrameRecord:
         return os.path.basename(self.frame_path)[:-len('.npz')] if self.frame_path else None
 
     @property
-    def g1_count(self):
-        return self.motor_counts.get('g1')
+    def stage(self):
+        """The filter stage the frame belongs to (stages.py)."""
+        return STAGES[self.frame_name.stage]
 
     @property
-    def g2_count(self):
-        return self.motor_counts.get('g2')
+    def edge_count(self):
+        """The stage's edge motor count before the frame (g1 or g3)."""
+        return self.motor_counts.get(self.stage.edge_motor)
+
+    @property
+    def follower_count(self):
+        """The stage's follower motor count before the frame (g2 or g4)."""
+        return self.motor_counts.get(self.stage.follower_motor)
 
 
 @dataclass

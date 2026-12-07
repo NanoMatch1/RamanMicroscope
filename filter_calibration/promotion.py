@@ -2,8 +2,10 @@
 Write a session's proposed entries into the master calibration: only when asked, and only if no
 gate check fails.
 
-- An edge session (apply_proposed_calibration) writes manual_g1 (g1_to_wl, wl_to_g1) and
-  manual_g2 (wl_to_g2, g2_to_wl), g2 moved with g1 at the master's pairing.
+- An edge session (apply_proposed_calibration) writes its stage's edge-motor entry (stage 1:
+  manual_g1, g1_to_wl and wl_to_g1) and follower entry (manual_g2, wl_to_g2 and g2_to_wl), the
+  follower moved with the edge motor at the master's pairing; stage 2 likewise writes manual_g3
+  and manual_g4.
 - A g2 pinhole session (apply_g2_offset) writes manual_g2 only: wl_to_g2 shifted by the
   measured offset and g2_to_wl to match.
 
@@ -13,7 +15,8 @@ writes a report, and a person decides. The master file is backed up first
 
 The master file's loader reads every entry of a group as a calibration, so the record of what
 was applied, when and from which report cannot live there. It goes in a history file beside it
-(HISTORY_FILE_NAME, e.g. calibration/stage1_edge_calibration_history.json): a list, appended to
+(one per stage, StageDescription.history_file_name: calibration/stage1_edge_calibration_history.json
+for stage 1 and its g2 pinhole offsets, stage2_... for stage 2): a list, appended to
 on every apply, holding what kind of session it was, the report folder, the software commit,
 and the old and new entries. The report folder is stored relative to the repository root: the
 history is committed with the master file, the repository is public, and an absolute path names
@@ -28,31 +31,34 @@ from wavelength_calibration.promotion import back_up_master
 from wavelength_calibration.provenance import software_version
 
 from .report import REPOSITORY_ROOT
+from .stages import STAGE_1
 
-HISTORY_FILE_NAME = 'stage1_edge_calibration_history.json'
 
-
-def apply_proposed_calibration(proposed, master_path, backup_directory, report_directory):
-    """Back up the master file, write the proposed entries, append to the history beside it.
-    Returns {'master_path', 'backup_path', 'history_path', 'applied_at'}."""
-    history_path = _history_path(master_path)
+def apply_proposed_calibration(proposed, master_path, backup_directory, report_directory,
+                               stage=STAGE_1):
+    """Back up the master file, write the stage's proposed entries, append to the stage's
+    history beside it. Returns {'master_path', 'backup_path', 'history_path', 'applied_at'}."""
+    history_path = _history_path(master_path, stage)
+    edge, follower = stage.edge_motor, stage.follower_motor
+    edge_entry, follower_entry = stage.edge_entry, stage.follower_entry
     with open(master_path) as master_file:
         master = json.load(master_file)
-    previous = {'manual_g1': dict(master['manual_g1']), 'manual_g2': dict(master['manual_g2'])}
+    previous = {edge_entry: dict(master[edge_entry]),
+                follower_entry: dict(master[follower_entry])}
     backup_path = back_up_master(master_path, backup_directory)
-    master['manual_g1']['g1_to_wl'] = list(proposed.g1_to_wl)
-    master['manual_g1']['wl_to_g1'] = list(proposed.wl_to_g1)
-    master['manual_g2']['wl_to_g2'] = list(proposed.wl_to_g2)
-    master['manual_g2']['g2_to_wl'] = list(proposed.g2_to_wl)
+    master[edge_entry][f'{edge}_to_wl'] = list(proposed.edge_to_wl)
+    master[edge_entry][f'wl_to_{edge}'] = list(proposed.wl_to_edge)
+    master[follower_entry][f'wl_to_{follower}'] = list(proposed.wl_to_follower)
+    master[follower_entry][f'{follower}_to_wl'] = list(proposed.follower_to_wl)
     with open(master_path, 'w') as master_file:
         json.dump(master, master_file, indent=4)
 
     applied_at = _append_history(history_path, {
-        'kind': 'stage1 edge (g1, g2 following)',
+        'kind': f'{stage.name} edge ({edge}, {follower} following)',
         'report_directory': repository_relative_path(report_directory),
         'valid_wavelength_range_nm': list(proposed.wavelength_range_nm),
         'previous': previous,
-        'applied': {'manual_g1': master['manual_g1'], 'manual_g2': master['manual_g2']},
+        'applied': {edge_entry: master[edge_entry], follower_entry: master[follower_entry]},
     })
     return {'master_path': master_path, 'backup_path': backup_path,
             'history_path': history_path, 'applied_at': applied_at}
@@ -91,8 +97,8 @@ def repository_relative_path(path):
         return path
 
 
-def _history_path(master_path):
-    return os.path.join(os.path.dirname(os.path.abspath(master_path)), HISTORY_FILE_NAME)
+def _history_path(master_path, stage=STAGE_1):
+    return os.path.join(os.path.dirname(os.path.abspath(master_path)), stage.history_file_name)
 
 
 def _append_history(history_path, entry):

@@ -70,11 +70,11 @@ def main():
         name = frame_name.rsplit('_', 1)[0]
         if name not in counts or not result.get('summed') or name.endswith('150'):
             continue
-        g1_count, g2_count = counts[name]
+        edge_count, follower_count = counts[name]
         edge_nm = result['summed']['edge_nm'] + AXIS_CORRECTION_NM
-        calibrated_nm = steps_to_wavelength(g1_count)
-        (step_points if name.startswith('s1step') else walk_points).append((g1_count, edge_nm))
-        report(f'{name:30s}{g1_count:5d} {g2_count:5d}  {calibrated_nm:8.2f}  {edge_nm:8.2f}  '
+        calibrated_nm = steps_to_wavelength(edge_count)
+        (step_points if name.startswith('s1step') else walk_points).append((edge_count, edge_nm))
+        report(f'{name:30s}{edge_count:5d} {follower_count:5d}  {calibrated_nm:8.2f}  {edge_nm:8.2f}  '
                f'{edge_nm - calibrated_nm:+7.2f}')
 
     for label, points in (('edge walk', walk_points), ('single steps', step_points)):

@@ -116,11 +116,11 @@ def group_scans(frames_found):
     for record in frames_found.records:
         frame_name = record.frame_name
         if frame_name.kind != G2_PINHOLE_SCAN or record.frame_path is None or \
-                record.g2_count is None:
+                record.follower_count is None:
             continue
         groups.setdefault((frame_name.pinhole, frame_name.centre_nm), []).append(record)
     return [CentreScan(pinhole=pinhole, centre_nm=centre,
-                       records=sorted(records, key=lambda record: record.g2_count))
+                       records=sorted(records, key=lambda record: record.follower_count))
             for (pinhole, centre), records in sorted(groups.items())]
 
 
@@ -141,10 +141,10 @@ def analyse_scan(scan, master, settings, frame_loader):
     """Fill one CentreScan in place."""
     frames = [frame_loader(record.frame_path) for record in scan.records]
     images = [frame.image for frame in frames]
-    g2_counts = [record.g2_count for record in scan.records]
+    g2_counts = [record.follower_count for record in scan.records]
     scan.frame_height = images[0].shape[0]
-    scan.g1_counts = sorted({record.g1_count for record in scan.records
-                             if record.g1_count is not None})
+    scan.g1_counts = sorted({record.edge_count for record in scan.records
+                             if record.edge_count is not None})
     scan.triax_steps = scan.records[0].triax_steps
     scan.slit_width_um = scan.records[0].slit_width_um
     scan.reference_wavelength_nm = float(scan.centre_nm)
