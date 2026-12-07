@@ -257,6 +257,21 @@ the bench and it has never been run there.
 **What it will do.** Set g3 so stage 2's cutoff edge (its intermediate slit) sits at the
 wavelength `sm` is given, with g4 pointing the beam into the TRIAX.
 
+**Before the calibration: redefine the intermediate slit.** Stage 2's edge is its intermediate
+slit, so the slit is set, with stage 2 aligned on the beam, before any stage 2 walk:
+1. **A laser along the alignment path.** Use whichever laser wavelength is most visible, sent
+   along the alignment path by the back-reflection method (alignment mode, stage 1 edge guide
+   section 2).
+2. **Through the centre of every optic.** The beam passes through the centre of stage 2's
+   entrance aperture, and each optic sends it to the centre of the next:
+   - g3, set to its 0th or 1st order reflection, to the first concave mirror;
+   - the first concave mirror to the first folding mirror, then to the second folding mirror;
+   - the second folding mirror to the second (collimating) concave mirror, then to g4;
+   - g4, matched to g3 (0th or -1st order reflection), to stage 2's exit, marked with an
+     aperture card.
+3. **Then the slit.** With the beam aligned, insert the intermediate slit (between the two
+   folding mirrors) and close it on the blue side of the spectrum until it just blocks the beam.
+
 **Planned method.**
 - **The lamp bypasses stage 1.** The halogen lamp is moved to the straight section before
   stage 2, so stage 1's edge cannot clip stage 2's. (With the lamp at the sample, and stage 1
