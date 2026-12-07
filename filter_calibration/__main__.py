@@ -28,7 +28,8 @@ from the repository root.
         them and a gate check warns about them.
     python -m filter_calibration manual <logs> --overrides <report folder>/manual_selections.json
         replays those choices with no window (refuses frames that changed since). Takes `fit`'s
-        options too, including --apply.
+        options too, including --apply. The window shows where each frame's neighbours put the
+        edge while you choose; --hide-prediction hides it (manual_review.py says why).
 
 `fit`, `manual` and `fit-g2` save their plots unless --no-plots is given (for headless runs). They expand
 wildcards themselves (the Windows command prompt does not). Each run's frames are in the folder its
@@ -135,6 +136,9 @@ def build_argument_parser():
                         default=default_review.maximum_distance_from_neighbours_nm,
                         help="review frames whose edge is further than this from where the "
                              "frame's neighbours put it")
+    manual.add_argument('--hide-prediction', action='store_true',
+                        help="do not show where the frame's neighbours put the edge while "
+                             'choosing (shown by default; see manual_review.py)')
     manual.add_argument('--review', action='append', default=[], metavar='FRAME',
                         help='also review this frame (a frame name, or the file name without '
                              '.npz); give the option again for more frames')
@@ -216,7 +220,8 @@ def run_manual(arguments, reviewer=None):
     saved file instead and opens nothing."""
     review_settings = ReviewSettings(
         maximum_width_nm=arguments.width_limit_nm, minimum_width_nm=arguments.minimum_width_nm,
-        maximum_distance_from_neighbours_nm=arguments.neighbour_limit_nm)
+        maximum_distance_from_neighbours_nm=arguments.neighbour_limit_nm,
+        show_neighbour_prediction=not arguments.hide_prediction)
 
     def choose_selections(found, master, settings):
         if arguments.overrides:

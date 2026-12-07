@@ -1,6 +1,6 @@
 """
 Choosing the band's rows and the fit's columns by hand, for the frames the automatic fit gets
-wrong (`python -m filter_calibration manual`, DECISIONS §3).
+wrong (`python -m filter_calibration manual`, DECISIONS §6).
 
 Which frames. frames_needing_review flags a frame when
 - no band was found, or no edge could be fitted;
@@ -15,6 +15,14 @@ Which frames. frames_needing_review flags a frame when
 - the user asked for it by name.
 The review window shows every fit first and lets the user add or drop frames (a flag is a
 suggestion, not a verdict: a wide edge is real when the light has a second component, RAM-F8).
+
+Showing the prediction. By default the window shows where the neighbours put the edge while the
+rows and columns are chosen. That helps find the right edge, but it also invites choosing a
+region until the edge lands on the line, which pulls the hand fits onto the calibration and
+makes the walk look better than it is. ReviewSettings.show_neighbour_prediction = False
+(`manual --hide-prediction`) hides it: no line, no distance in the readout, and the flag reason
+says only that the edge is far from its neighbours. The saved selections keep the full reasons
+either way (DECISIONS §6).
 
 What a choice is (ManualSelection). The band is described at the middle CCD column: its first and
 last row, the same two rows at every other column once the band's tilt (rows per column) is
@@ -63,6 +71,24 @@ class ReviewSettings:
     maximum_width_nm: float = 2.0
     minimum_width_nm: float = EdgeCheckLimits.width_range_nm[0]
     maximum_distance_from_neighbours_nm: float = 0.5
+    show_neighbour_prediction: bool = True      # False: the reviewer is not shown where the
+                                                # neighbours put the edge (see the docstring)
+
+
+NEIGHBOUR_REASON_MARK = 'from where its neighbours put it'
+
+
+def neighbour_reason(distance_nm, limit_nm):
+    return f'edge is {distance_nm:+.2f} nm {NEIGHBOUR_REASON_MARK} (limit {limit_nm:g} nm)'
+
+
+def reason_as_shown(reason, settings):
+    """A flag reason as the reviewer sees it: with the prediction hidden, the neighbours' reason
+    loses its distance (the automatic edge plus that distance would give the prediction away)."""
+    if settings.show_neighbour_prediction or NEIGHBOUR_REASON_MARK not in reason:
+        return reason
+    return (f'edge is more than {settings.maximum_distance_from_neighbours_nm:g} nm '
+            f'{NEIGHBOUR_REASON_MARK} (prediction hidden)')
 
 
 @dataclass(frozen=True)
@@ -237,8 +263,8 @@ def reasons_for_review(frame, expected_edge_nm, settings):
     if expected_edge_nm is not None:
         distance = frame.edge.edge_nm - expected_edge_nm
         if abs(distance) > settings.maximum_distance_from_neighbours_nm:
-            reasons.append(f'edge is {distance:+.2f} nm from where its neighbours put it '
-                           f'(limit {settings.maximum_distance_from_neighbours_nm:g} nm)')
+            reasons.append(neighbour_reason(distance,
+                                            settings.maximum_distance_from_neighbours_nm))
     return tuple(reasons)
 
 

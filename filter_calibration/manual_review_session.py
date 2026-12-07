@@ -20,7 +20,8 @@ import numpy as np
 
 from .edge_fit import EdgeFitSettings
 from .manual_review import (ManualSelectionError, ReviewSettings, expected_edges_nm,
-                            frames_needing_review, median_rows_per_column, rows_per_column_of)
+                            frames_needing_review, median_rows_per_column, reason_as_shown,
+                            rows_per_column_of)
 from .session import load_frame
 
 
@@ -75,7 +76,9 @@ def _reference_band_row(frame, frames):
 def build_review_items(session_analysis, flagged, frame_loader=load_frame,
                        review_settings=ReviewSettings()):
     """A ReviewItem for every frame of a first-pass analysis that has a band signal or a
-    failure to show (not the open/closed or axis frames), in the order they were taken."""
+    failure to show (not the open/closed or axis frames), in the order they were taken. With
+    review_settings.show_neighbour_prediction off, no item carries the neighbours' prediction and
+    the reasons shown leave out its distance (manual_review.reason_as_shown)."""
     reasons_by_key = {entry.frame.record.file_key: entry.reasons for entry in flagged}
     frames = [frame for frame in session_analysis.frames if frame.result is not None]
     session_tilt = median_rows_per_column(frames)
@@ -93,9 +96,12 @@ def build_review_items(session_analysis, flagged, frame_loader=load_frame,
                 else None
             return FrameImages(loaded.image, closed, loaded.wavelength_nm)
 
+        shown_reasons = tuple(reason_as_shown(reason, review_settings)
+                              for reason in reasons_by_key.get(frame.record.file_key, ()))
         items.append(ReviewItem(
-            frame=frame, reasons=reasons_by_key.get(frame.record.file_key, ()),
-            expected_edge_nm=expected.get(frame.record.file_key),
+            frame=frame, reasons=shown_reasons,
+            expected_edge_nm=expected.get(frame.record.file_key)
+            if review_settings.show_neighbour_prediction else None,
             start_rows=None if band_row is None else
             (band_row - START_HALF_HEIGHT_ROWS, band_row + START_HALF_HEIGHT_ROWS),
             rows_per_column=tilt if tilt is not None else session_tilt,
@@ -106,7 +112,8 @@ def build_review_items(session_analysis, flagged, frame_loader=load_frame,
 def review_session(first_pass_analysis, reviewer, settings=ReviewSettings(), requested_names=(),
                    frame_loader=load_frame):
     """{frame file key: ManualSelection} the reviewer chose, each carrying why its frame was
-    flagged. Raises ManualSelectionError if the reviewer names a frame that was not offered."""
+    flagged (in full, even when the reviewer was shown them without the prediction). Raises
+    ManualSelectionError if the reviewer names a frame that was not offered."""
     flagged = frames_needing_review(first_pass_analysis.frames, settings, requested_names)
     items = build_review_items(first_pass_analysis, flagged, frame_loader, settings)
     chosen = reviewer(items)
@@ -115,6 +122,7 @@ def review_session(first_pass_analysis, reviewer, settings=ReviewSettings(), req
     if unknown:
         raise ManualSelectionError('the reviewer chose frames that were not offered: '
                                    + ', '.join(unknown))
+    full_reasons = {entry.frame.record.file_key: entry.reasons for entry in flagged}
     return {name: replace(selection,
-                          reasons=items_by_name[name].reasons or ('chosen by the reviewer',))
+                          reasons=full_reasons.get(name) or ('chosen by the reviewer',))
             for name, selection in chosen.items()}

@@ -132,3 +132,43 @@ re-take can remove); a pass at 0.30 nm (no warning band left before a fail).
 
 **Where:** `filter_calibration/calibration_checks.py` (`EdgeCheckLimits`,
 `check_fit_residual`); test `test_fit_residual_gate_passes_to_0_20_nm_and_fails_above_0_30_nm`.
+
+## §6 Frames the automatic edge fit gets wrong can be fitted by hand, with the same model
+
+**Decision:** `python -m filter_calibration manual` shows every fit of a session, flags the frames
+that look wrong (no band or edge, a width outside 0.3-2 nm, an edge more than 0.5 nm from where
+the frame's neighbours put it) and lets a person choose, for any frame, the band's rows and the
+columns to fit. The chosen region is fitted with the model and least squares of §1, unchanged.
+Every choice is saved with its frame's SHA-256 in `manual_selections.json` and replays exactly
+(`--overrides`), the automatic result is kept beside it, and a gate check WARNs on every
+session with hand fits. `--apply` is allowed with hand fits.
+
+**Why:** the automatic fit can lock onto the wrong thing in a few frames: a second light
+component summed with the band (RAM-F8), a dip (RAM-F9). Changing the model to absorb them was
+tried and rejected (§1: a double-tanh model describes two lights, not one edge). A person who
+can see the frame can choose the rows of the core light or the columns clear of a dip, and the
+fit stays the one every other frame gets.
+
+**Guards on the freedom it gives:**
+- A chosen column range must reach at least 3 nm past the fitted edge on both sides
+  (`EdgeFitSettings.minimum_chosen_margin_nm`), or the fit is refused: the baseline, plateau
+  height and plateau slope are free, and a range cut close to the edge lets a few columns of the
+  rise set them, and the edge with them.
+- The window shows by default where the neighbours put the edge, which helps find the right
+  edge. It also invites choosing a region until the edge lands on that line, which pulls hand
+  fits onto the calibration and makes the walk residual look better than it is.
+  `--hide-prediction` (`ReviewSettings.show_neighbour_prediction`) hides it. The default stays
+  "shown" because the tool is in use at the bench as written; it is to be reviewed once hand
+  fits have been used on real sessions.
+- To keep in mind with any hand fit: an edge fitted on the core rows alone is not the same edge
+  as one fitted on the +-10 rows the walk usually sums (RAM-F8), and a frame too faint for the
+  automatic fit (the 2000-count floor is off for hand fits) counts fully in the unweighted g1
+  polynomial.
+
+**Rejected alternatives:** changing the edge model or its loss to cope with these frames (§1,
+§2, RAM-F9); dropping such frames from the walk (it loses a centre's information, and silently).
+
+**Where:** `filter_calibration/manual_review.py` (flags, `ManualSelection`, `ReviewSettings`,
+replay), `manual_review_session.py`, `manual_review_window.py`, `edge_fit.py`
+(`attempt_edge_fit`'s column range, `edge_result_along_band`), `calibration_checks.py`
+(`check_manual_fits`).

@@ -1,9 +1,9 @@
 # How to calibrate
 
-_Checked against git 5f97093 (feature/calibration-repeat-and-docs), 2026-12-07. Command syntax
-comes from the code: `docs/command_reference.md` (generated from the docstrings) and
-`python -m <package> --help`. If either disagrees with this page, the code is right and this
-page is out of date._
+_Checked against git 2b95551 (feature/calibration-repeat-and-docs, with
+feature/manual-edge-review merged), 2026-12-07. Command syntax comes from the code:
+`docs/command_reference.md` (generated from the docstrings) and `python -m <package> --help`.
+If either disagrees with this page, the code is right and this page is out of date._
 
 This page says which calibrations the instrument has, in what order to do them, and the
 commands for each. It is the starting point. The physics and the reasons behind each method are
@@ -172,6 +172,27 @@ in section 5 of the stage 1 edge guide.
   is about 0.44 nm. Why the limits: DECISIONS section 5.
 - **More than one single-step run** in a session (a repeat is a useful check) is fine: each run
   log is analysed, gated and plotted on its own (DECISIONS section 4).
+
+**Frames the automatic fit gets wrong** (a second light component in the band, a dip; the
+report's edge fits show them) can be fitted by hand:
+
+```
+python -m filter_calibration manual data/runfile_logs/stage1_*_<YYYYMMDD>_*.txt
+python -m filter_calibration manual <the same logs> --overrides <report folder>/manual_selections.json
+```
+
+The window shows every fit and flags the doubtful ones; for a frame you choose the band's rows
+and, if needed, the columns to fit, and it is refitted with the same model as every other frame.
+- A chosen column range must reach 3 nm past the edge on both sides, or the fit is refused.
+- The dashed line is where the frame's neighbours put the edge. Choose the region by what the
+  frame shows, not to bring the edge onto that line: that would make the walk look better than
+  it is. `--hide-prediction` hides the line.
+- An edge fitted on the band's core rows alone is not the same edge as one fitted on the usual
+  +-10 rows (RAM-F8): keep that in mind when a walk mixes the two.
+- The choices are saved in the report folder and replay exactly with `--overrides`; the report
+  lists every hand fit and a gate check WARNs on them. `--apply` works as with `fit`.
+
+Why it is built this way: DECISIONS section 6.
 
 **Applying** writes `manual_g1` and `manual_g2` and appends a record to
 `calibration/stage1_edge_calibration_history.json`.

@@ -926,7 +926,7 @@ def test_fit_residual_gate_passes_to_0_20_nm_and_fails_above_0_30_nm():
 
 
 # ---------------------------------------------------------------------------- manual review
-# DECISIONS §3: frames fitted by hand. The known answer is a frame with a second light component
+# DECISIONS §6: frames fitted by hand. The known answer is a frame with a second light component
 # (RAM-F8): the automatic fit sums it with the core and is several nm off; the core's rows alone
 # give the true edge.
 
@@ -1008,11 +1008,28 @@ def test_edge_fit_in_a_chosen_column_range_is_not_taken_by_a_bigger_light_step_o
         synthetic_band_signal(axis, 806.0, height=20000.0, noise=0.0)
     default_fit = fit_edge(signal, axis)
     assert abs(default_fit.edge_nm - 806.0) > 3.0, "the first rise is the one at 800 nm"
-    first, last = columns_for_wavelengths(axis, 803.0, 825.0)
+    first, last = columns_for_wavelengths(axis, 802.0, 825.0)
     fit, reason = attempt_edge_fit(signal, axis, column_range=(first, last))
     assert fit is not None, reason
     assert fit.edge_nm == pytest.approx(806.0, abs=0.05)
     assert fit.fit_window == (first, last + 1)
+
+
+def test_edge_fit_in_a_column_range_cut_close_to_the_edge_is_refused():
+    """A chosen range must reach minimum_chosen_margin_nm (3 nm) past the edge on both sides: the
+    same clean edge fits with 5 nm each side, or 3.5 and 8, and is refused with 2.5 nm on
+    either side."""
+    axis = frame_axis_nm(790.0)
+    signal = synthetic_band_signal(axis, 800.0)
+    for blue_nm, red_nm, fitted in ((5.0, 5.0, True), (3.5, 8.0, True), (8.0, 3.5, True),
+                                    (2.5, 8.0, False), (8.0, 2.5, False)):
+        first, last = columns_for_wavelengths(axis, 800.0 - blue_nm, 800.0 + red_nm)
+        fit, reason = attempt_edge_fit(signal, axis, column_range=(first, last))
+        if fitted:
+            assert fit is not None, reason
+            assert fit.edge_nm == pytest.approx(800.0, abs=0.05)
+        else:
+            assert fit is None and 'past the edge' in reason, (blue_nm, red_nm, reason)
 
 
 def test_edge_fit_in_a_column_range_too_short_for_a_rise_says_so():
@@ -1414,3 +1431,41 @@ def test_overview_marks_flagged_frames_pages_and_toggles_on_click(workspace):
     assert [item.name for item in state.marked_items()] == [damaged_key]
     view.start()
     assert state.started and finished == [True]
+
+
+def test_the_neighbours_prediction_is_shown_by_default_and_can_be_hidden(workspace):
+    """DECISIONS §6: by default the review shows where the neighbours put the edge; with
+    show_neighbour_prediction off nothing shown gives it away (no line, no distance in the
+    readout or in the flag reason), and the saved selection still records the full reason."""
+    bench, logs, damaged_key, truth = session_with_a_lobe_frame(workspace)
+    first_pass = analyse(workspace, logs)
+    hidden = ReviewSettings(show_neighbour_prediction=False)
+
+    def neighbour_line_drawn(view):
+        return any(line.get_label() == 'where its neighbours put the edge'
+                   for line in view.spectrum_axes.get_lines())
+
+    shown_items = build_review_items(first_pass, frames_needing_review(first_pass.frames))
+    shown = next(item for item in shown_items if item.name == damaged_key)
+    assert shown.expected_edge_nm is not None
+    assert any('nm from where its neighbours put it (limit' in reason for reason in shown.reasons)
+    shown_view = FrameReviewView(agg_figure(), shown, '1 of 1', lambda outcome: None)
+    assert neighbour_line_drawn(shown_view) and 'from its neighbours' in shown_view.describe()
+
+    hidden_items = build_review_items(first_pass, frames_needing_review(first_pass.frames, hidden),
+                                      review_settings=hidden)
+    assert all(item.expected_edge_nm is None for item in hidden_items)
+    item = next(item for item in hidden_items if item.name == damaged_key)
+    neighbour_reasons = [reason for reason in item.reasons if 'neighbours' in reason]
+    assert neighbour_reasons == ['edge is more than 0.5 nm from where its neighbours put it '
+                                 '(prediction hidden)']
+    view = FrameReviewView(agg_figure(), item, '1 of 1', lambda outcome: None)
+    centre = float(np.mean(item.start_rows))
+    view.set_rows(centre - 3, centre + 3)
+    assert view.result.edge.edge_nm == pytest.approx(truth, abs=0.05)
+    assert not neighbour_line_drawn(view) and 'from its neighbours' not in view.describe()
+
+    selections = review_session(first_pass, core_rows_reviewer(
+        choose=lambda candidate: candidate.name == damaged_key), hidden)
+    assert any('nm from where its neighbours put it (limit' in reason
+               for reason in selections[damaged_key].reasons)

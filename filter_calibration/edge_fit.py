@@ -31,7 +31,7 @@ rise took the fit there.
 
 When no edge is fitted the reason is returned (FrameEdgeResult.edge_failure).
 
-The band's rows and the fit's columns can also be chosen by hand (manual_review.py, DECISIONS §3):
+The band's rows and the fit's columns can also be chosen by hand (manual_review.py, DECISIONS §6):
 edge_result_along_band measures the edge along any band line, and attempt_edge_fit takes a column
 range. Both use the model and the fit above unchanged.
 
@@ -66,6 +66,8 @@ class EdgeFitSettings:
                                             # narrower than half of it are ignored
     first_rise_fraction: float = 0.5        # the edge is the first rise this fraction of the
                                             # biggest rise (a dip's recovery comes later)
+    minimum_chosen_margin_nm: float = 3.0   # a hand-chosen fit range must reach this far past
+                                            # the fitted edge on both sides (see attempt_edge_fit)
     saturation_level: float = 65535.0
 
 
@@ -177,7 +179,10 @@ def attempt_edge_fit(signal, wavelength_nm, settings=EdgeFitSettings(), column_r
     column_range = (first, last), both inclusive CCD columns, is a manual choice of where to look
     (manual_review.py): the first rise is searched for inside it and the fit window is exactly
     it, instead of the window fit_blue_nm / fit_red_nm round the first guess. The model and the
-    loss are unchanged."""
+    loss are unchanged. A chosen range must reach minimum_chosen_margin_nm past the fitted edge
+    on both sides, or the fit is refused: the model's baseline, plateau height and plateau slope
+    are free, and a range cut close to the edge leaves them, and so the edge, set by a few
+    columns of the rise itself."""
     signal = np.asarray(signal, dtype=float)
     pixels = np.arange(len(signal), dtype=float)
     smoothed = uniform_filter1d(signal, settings.smoothing_columns)
@@ -222,6 +227,11 @@ def attempt_edge_fit(signal, wavelength_nm, settings=EdgeFitSettings(), column_r
         return None, 'the fitted step is not a rise'
     if not np.isfinite(edge_uncertainty_pixels):
         return None, 'the edge position is not constrained by the fit'
+    if column_range is not None:
+        margin_nm = min(edge_pixel - first, last - 1 - edge_pixel) * nm_per_pixel
+        if margin_nm < settings.minimum_chosen_margin_nm:
+            return None, (f'the chosen x range reaches only {margin_nm:.1f} nm past the edge on '
+                          f'one side; it needs {settings.minimum_chosen_margin_nm:g} nm on both')
     residual = signal[window] - edge_model(pixels[window], *parameters)
     return EdgeFit(
         edge_nm=float(np.interp(edge_pixel, pixels, wavelength_nm)),

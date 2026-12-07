@@ -2,7 +2,7 @@
 
 _Generated from the command docstrings by `tools/build_command_reference.py`; do not edit by hand. Change the docstring and re-run the script._
 
-_Built from git 6b59d97 on feature/manual-edge-review, with uncommitted changes._
+_Built from git 2b95551 on feature/calibration-repeat-and-docs, with uncommitted changes._
 
 Type a command and its arguments at the prompt, separated by spaces, e.g. `st 800`. `help` prints the same text; `exit` closes the camera and quits.
 
@@ -1149,7 +1149,8 @@ from the repository root.
         them and a gate check warns about them.
     python -m filter_calibration manual <logs> --overrides <report folder>/manual_selections.json
         replays those choices with no window (refuses frames that changed since). Takes `fit`'s
-        options too, including --apply.
+        options too, including --apply. The window shows where each frame's neighbours put the
+        edge while you choose; --hide-prediction hides it (manual_review.py says why).
 
 `fit`, `manual` and `fit-g2` save their plots unless --no-plots is given (for headless runs). They expand
 wildcards themselves (the Windows command prompt does not). Each run's frames are in the folder its

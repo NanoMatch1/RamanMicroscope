@@ -12,6 +12,22 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Manual edge review merged; two guards on hand fits (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`, with `feature/manual-edge-review` merged into it.
+DECISIONS §3 (run folders) and §6 (hand fits).
+
+- **`python -m filter_calibration manual <logs>`**: every fit of the session in a window, the
+  doubtful ones flagged; choose a frame's band rows and fit columns by hand, refitted with the same
+  model. Choices go to `manual_selections.json` in the report folder and replay with
+  `--overrides`; a gate check WARNs on every hand fit. Automatic fits are unchanged: the four bench
+  sessions (2026-11-18 to 12-04) give identical edges and calibrations with and without the merge.
+- **A hand-chosen fit range must reach 3 nm past the edge on both sides**, or the fit is refused
+  (`EdgeFitSettings.minimum_chosen_margin_nm`).
+- **`manual --hide-prediction`** hides where the neighbours put the edge while choosing. Shown by
+  default, as before.
+- The master calibration is the bench's: the 2026-12-04 wavelength axis.
+
 ## g1 fit residual gate: pass <= 0.20 nm, fail > 0.30 nm (2026-12-07)
 
 Branch `feature/calibration-repeat-and-docs`. DECISIONS §5; notebook RAM-F10s.

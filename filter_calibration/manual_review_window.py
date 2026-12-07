@@ -14,7 +14,7 @@ Two screens, one after the other.
      them. The two orange lines are what is summed: the same rows at every column, tilted as
      the band is, so what you see is what is fitted.
    - bottom: the band sum over those rows with the fit, the edge in red, and where the frame's
-     neighbours put the edge (grey, dashed). Drag across it to fit only those columns, or type
+     neighbours put the edge (grey, dashed; not drawn with `--hide-prediction`). Drag across it to fit only those columns, or type
      the wavelengths; "Clear x range" goes back to the usual window round the first rise.
    - every change refits at once, with the same model and least squares as the automatic fit.
    "Accept" keeps the fit (it needs an edge); "Keep automatic" leaves the frame as it was (so does
