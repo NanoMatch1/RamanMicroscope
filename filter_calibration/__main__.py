@@ -8,6 +8,10 @@ from the repository root.
     python -m filter_calibration plan --triax-positions-from data/runfiles/stage1_edge_walk.txt
         the same, with the 'st' values copied from that edge walk (which this run replaces), for
         a walk whose positions were kept or edited by hand
+    python -m filter_calibration plan --stage 2 --exposure 1 --axis-exposure 15
+        the same for stage 2 (g3, g4 following, 'sm'; files stage2_*.txt, no pinhole scans). The
+        stage of a session is read from its frames' names, so fit, manual and bundle need no
+        option for it
     python -m filter_calibration fit data/runfile_logs/stage1_*_20261201_*.txt
         analyses the edge session those run logs recorded (here, every stage 1 run of
         2026-12-01): report, results.json and plots in
@@ -76,6 +80,7 @@ from .run_files import (DEFAULT_G2_CENTRES_NM, DEFAULT_OUTPUT_DIRECTORY, DEFAULT
                         G2_SCAN_HALF_RANGE_STEPS, G2_SCAN_STEP, REPEATABILITY_CYCLES,
                         write_all_run_files)
 from .session import read_session
+from .stages import STAGES
 
 DEFAULT_DATA_DIRECTORY = os.path.join(REPOSITORY_ROOT, 'data')
 DEFAULT_MASTER_PATH = os.path.join(REPOSITORY_ROOT, 'calibration',
@@ -123,6 +128,9 @@ def build_argument_parser():
                       help="g2 pinhole frames' exposure in seconds (the pinhole passes less "
                            'light than the edge walk gets)')
     plan.add_argument('--output-directory', default=DEFAULT_OUTPUT_DIRECTORY)
+    plan.add_argument('--stage', type=int, choices=sorted(STAGES), default=1,
+                      help='the filter stage: 1 (g1, g2 following, sg) or 2 (g3, g4 following, '
+                           'sm; the lamp before stage 2, docs/how_to_calibrate.md section 5)')
     plan.add_argument('--triax-positions-from', metavar='stage1_edge_walk.txt', default=None,
                       help="copy each centre's 'st' wavelength from this edge walk run file into "
                            'every run file (default: all computed from the chip placement, '
@@ -194,7 +202,8 @@ def run_plan(arguments):
                         arguments.axis_exposure, g2_centres_nm=arguments.g2_centres,
                         g2_half_range_steps=arguments.g2_half_range, g2_step=arguments.g2_step,
                         g2_exposure_seconds=arguments.g2_exposure,
-                        triax_positions_from=arguments.triax_positions_from)
+                        triax_positions_from=arguments.triax_positions_from,
+                        stage=STAGES[arguments.stage])
     return 0
 
 

@@ -1,6 +1,6 @@
 # How to calibrate
 
-_Checked against git ad1e777 plus the bundle command (feature/calibration-repeat-and-docs),
+_Checked against git dcb84ef plus stage 2 run files (feature/calibration-repeat-and-docs),
 2026-12-07. Command syntax comes from the code:
 `docs/command_reference.md` (generated from the docstrings) and `python -m <package> --help`.
 If either disagrees with this page, the code is right and this page is out of date._
@@ -22,7 +22,7 @@ affects, then everything below it.
 | 3 | Stage 1 edge: g1 (g2 follows) | `manual_g1`, `manual_g2` | after realigning stage 1, or when 1 moved the axis | in use: four bench sessions, 2026-11-18 to 2026-12-04 (RAM-F10s) |
 | 3a | Daily g1 offset check | the g1 offset and g1's home | every morning, lamp on | planned (below) |
 | 4 | g2 pointing | `manual_g2` offset | after realigning between the stages | by hand, from the band row; gate to follow (#37) |
-| 5 | Stage 2: g3/g4 | `manual_g3`, `manual_g4` | after realigning stage 2 | planned (#29) |
+| 5 | Stage 2: g3/g4 | `manual_g3`, `manual_g4` | after realigning stage 2 | run files and fit ready; gates and g4 walk to come (#29) |
 | 6 | Polarisation response | not yet defined | before choosing the periscope geometry | to follow |
 
 ## How every calibration package works
@@ -252,7 +252,7 @@ session is issue #37.
 edge guide, section 4 step 4). The code is kept and tested, but the band row has replaced it on
 the bench and it has never been run there.
 
-## 5. Stage 2: g3/g4 (planned, issue #29)
+## 5. Stage 2: g3/g4 (in progress, issue #29)
 
 **What it will do.** Set g3 so stage 2's cutoff edge (its intermediate slit) sits at the
 wavelength `sm` is given, with g4 pointing the beam into the TRIAX.
@@ -297,6 +297,23 @@ slit, so the slit is set, with stage 2 aligned on the beam, before any stage 2 w
   stage 2.
 - **Gates.** Stage 2's edge width and drive scatter have not been measured, so its fit residual
   gate reports the number without a pass limit until the first sessions set one.
+
+**What runs already.** The run files and the analysis take stage 2 (DECISIONS section 7):
+
+```
+python -m filter_calibration plan --stage 2 --exposure <s> --axis-exposure 15
+runfile data/runfiles/stage2_edge_walk.txt          lamp before stage 2, slit in, ~500 um
+runfile data/runfiles/stage2_single_steps.txt
+runfile data/runfiles/stage2_repeatability.txt
+runfile data/runfiles/stage2_axis_references.txt    Ar-Hg, slit ~50 um
+python -m filter_calibration fit data/runfile_logs/stage2_*_<YYYYMMDD>_*.txt
+```
+
+The walk steps g3 from -4 to +4 round `sm <centre>` (g4 following at the master's pairing),
+with open and closed frames at +/-30 steps; `fit` reads the stage from the frames' names and
+reports in g3 and g4 terms (`g3_calibration.png`). On a simulated stage 2 bench it recovers the
+planted g3 calibration. Still to come: the g4 intensity walk, and the stage 2 fit residual gate
+without a pass limit (until then it is judged on stage 1's 0.20 / 0.30 nm).
 
 **g3 and g4 in the calibration in use.** `manual_g3` and `manual_g4` are each a straight line,
 unchanged since at least July 2025: g4 turns opposite to g3, but at a slope 3 % smaller

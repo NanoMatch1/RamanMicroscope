@@ -4,7 +4,7 @@ Unit tests for filter_calibration: the stage 1 edge (g1) calibration.
 Most tests build a session on disk without the application: the run files are "played" by a
 small interpreter (play_run_file) that keeps track of the motor counts, the TRIAX and the slit
 the way the application does, writes a run log in the application's format, and saves each
-frame from a SimulatedStage1Bench. The analysis must then recover the bench's true calibration.
+frame from a SimulatedFilterBench. The analysis must then recover the bench's true calibration.
 The full workflow through the application (the real runfile command in simulate mode) is in
 test_headless_simulation.py.
 
@@ -28,9 +28,11 @@ from filter_calibration.axis_reference import measure_axis_reference
 from filter_calibration.calibration_checks import run_edge_checks
 from filter_calibration.edge_fit import analyse_edge_frame, attempt_edge_fit, fit_edge
 from filter_calibration.session import read_session
-from filter_calibration.simulated_bench import ARGON_MERCURY, HALOGEN, SimulatedStage1Bench
+from filter_calibration.simulated_bench import (ARGON_MERCURY, HALOGEN, STAGE_2_BENCH,
+                                                SimulatedFilterBench)
+from filter_calibration.stages import STAGE_1, STAGE_2
 from wavelength_calibration import run_frames
-from wavelength_calibration.calibration_checks import FAIL, WARN
+from wavelength_calibration.calibration_checks import FAIL, PASS, WARN
 
 MASTER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calibration',
                            'master_calibration_microsteps_32.json')
@@ -54,7 +56,7 @@ class RunFilePlayer:
     """Plays run file lines as the application would, for the commands the run files use."""
 
     def __init__(self, bench, data_directory, log_directory, master, slit_width_um=500,
-                 use_run_folders=False):
+                 use_run_folders=False, stage=STAGE_1):
         """use_run_folders: save each log's frames in its own run folder and name it in the log's
         header, as `runfile` does; otherwise in data_directory/<frame name>/ with no header line,
         as the logs from before run folders existed."""
@@ -62,7 +64,8 @@ class RunFilePlayer:
         self.use_run_folders = use_run_folders
         self.frames_directory = data_directory
         self.master = master
-        self.motor_counts = {'g1': 0, 'g2': 0}
+        self.stage = stage          # whose edge and follower motors the bench reads
+        self.motor_counts = {'g1': 0, 'g2': 0, 'g3': 0, 'g4': 0}
         self.st_wavelength_nm = 800.0
         self.slit_width_um = slit_width_um
         self.pending_name = None
@@ -93,12 +96,12 @@ class RunFilePlayer:
         if command == 'st':
             self.st_wavelength_nm = float(argument)
             return True
-        if command == 'sg':
-            for motor in ('g1', 'g2'):
+        if command in ('sg', 'sm'):         # sg moves all four gratings, sm g3 and g4
+            for motor in ('g1', 'g2', 'g3', 'g4') if command == 'sg' else ('g3', 'g4'):
                 self.motor_counts[motor] = int(round(np.polyval(
                     self.master[f'manual_{motor}'][f'wl_to_{motor}'], float(argument))))
             return True
-        if command in ('g1', 'g2'):
+        if command in ('g1', 'g2', 'g3', 'g4'):
             self.motor_counts[command] += int(argument)
             return None
         if command == 'rg':
@@ -121,8 +124,9 @@ class RunFilePlayer:
         os.makedirs(folder, exist_ok=True)
         index = len(os.listdir(folder))
         axis = frame_axis_nm(self.st_wavelength_nm)
-        image = self.bench.image(self.motor_counts['g1'], axis, self.triax_steps(),
-                                 image_height=IMAGE_HEIGHT, follower_count=self.motor_counts['g2'])
+        image = self.bench.image(self.motor_counts[self.stage.edge_motor], axis,
+                                 self.triax_steps(), image_height=IMAGE_HEIGHT,
+                                 follower_count=self.motor_counts[self.stage.follower_motor])
         metadata = {'_current_parameters': {'acquisition_time': 1.0, 'filename': name}}
         # uncompressed: np.load reads it the same, and compressing noise took a third of the
         # time of a simulated session
@@ -206,7 +210,7 @@ def test_every_run_file_logs_the_slit_width_before_its_first_frame():
 # ---------------------------------------------------------------------------- one frame
 
 def test_edge_fit_finds_the_simulated_edge_on_the_frame_axis():
-    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    bench = SimulatedFilterBench(**SMALL_BENCH)
     axis = frame_axis_nm(768.0)
     triax_steps = 98304
     image = bench.image(5, axis, triax_steps, image_height=IMAGE_HEIGHT)
@@ -288,7 +292,7 @@ def test_edge_fit_says_why_there_is_no_edge():
 
 
 def test_axis_reference_measures_the_axis_error():
-    bench = SimulatedStage1Bench(lamp=ARGON_MERCURY, **SMALL_BENCH)
+    bench = SimulatedFilterBench(lamp=ARGON_MERCURY, **SMALL_BENCH)
     axis = frame_axis_nm(768.0)
     reference = measure_axis_reference(bench.image(0, axis, 98304, image_height=IMAGE_HEIGHT),
                                        axis, band_row=120.0)
@@ -299,7 +303,7 @@ def test_axis_reference_measures_the_axis_error():
 def test_axis_reference_does_not_take_a_brighter_neighbour_for_a_line():
     """800.616 and 801.479 nm are 0.86 nm apart: with the axis 0.9 nm off, the brightest pixel
     near where 800.616 should be is 801.479's. The two-pass search must still pair them right."""
-    bench = SimulatedStage1Bench(lamp=ARGON_MERCURY, axis_error_nm=lambda steps: 0.9,
+    bench = SimulatedFilterBench(lamp=ARGON_MERCURY, axis_error_nm=lambda steps: 0.9,
                                  **SMALL_BENCH)
     axis = frame_axis_nm(768.0)
     reference = measure_axis_reference(bench.image(0, axis, 0, image_height=IMAGE_HEIGHT), axis,
@@ -311,7 +315,7 @@ def test_axis_reference_does_not_take_a_brighter_neighbour_for_a_line():
 # ---------------------------------------------------------------------------- session
 
 def test_session_takes_the_newest_frames_when_older_ones_share_a_name(workspace):
-    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    bench = SimulatedFilterBench(**SMALL_BENCH)
     logs = play_session(workspace, bench, centres=(800,), with_axis_references=False,
                         with_steps=False, with_repeatability=False)
     old_folder = os.path.join(workspace['data'], 's1edge_t800_g1p000')
@@ -331,7 +335,7 @@ PROBE_RUN = ['sg 800', 'rg', 'allmotors', 'filename s1ref_probe', 'acquire']
 def play_probe_runs(workspace, log_names, use_run_folders=True, log_directory=None):
     """One frame of the same name taken by each of the logs (a bench re-running the same run
     file); returns the run log paths."""
-    player = RunFilePlayer(SimulatedStage1Bench(**SMALL_BENCH), workspace['data'],
+    player = RunFilePlayer(SimulatedFilterBench(**SMALL_BENCH), workspace['data'],
                            log_directory or workspace['logs'], load_master(),
                            use_run_folders=use_run_folders)
     return [player.play(PROBE_RUN, log_name) for log_name in log_names]
@@ -422,7 +426,7 @@ def test_the_data_folder_line_is_read_from_the_header_only(workspace):
 # ---------------------------------------------------------------------------- the analysis
 
 def test_simulated_session_recovers_the_true_calibration(workspace):
-    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    bench = SimulatedFilterBench(**SMALL_BENCH)
     session_analysis = analyse(workspace, play_session(workspace, bench))
     fit = session_analysis.calibration
     for count in fit.x_values:
@@ -434,7 +438,7 @@ def test_simulated_session_recovers_the_true_calibration(workspace):
         assert bench.true_edge_nm(count) == pytest.approx(wavelength, abs=0.05)
     for summary in session_analysis.centres:
         assert summary.slope_nm_per_step == pytest.approx(
-            np.polyval(np.polyder(bench.true_g1_to_edge_nm), summary.master_count), abs=0.005)
+            np.polyval(np.polyder(bench.true_edge_count_to_nm), summary.master_count), abs=0.005)
         assert abs(summary.band_rows_per_edge_step) < 0.1
     assert len(session_analysis.single_step_runs) == 1
     assert abs(session_analysis.single_step_runs[0].offset_from_walk_nm) < 0.03
@@ -448,7 +452,7 @@ def test_two_single_step_runs_are_analysed_separately(workspace):
     step size with no scatter, the second 0.30 nm off the walk; pooled by name they would
     interleave into a 0.15 nm sawtooth."""
     planted_shift_nm = 0.30
-    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    bench = SimulatedFilterBench(**SMALL_BENCH)
     master = load_master()
     player = RunFilePlayer(bench, workspace['data'], workspace['logs'], master)
     pair_at = lambda centre: run_files.GratingPair(run_files.follower_steps_per_edge_step(master, centre))
@@ -457,16 +461,16 @@ def test_two_single_step_runs_are_analysed_separately(workspace):
     logs = [player.play(run_files.edge_walk_lines((760, 800, 840), CHIP_PLACEMENT, pair_at,
                                                   exposure_seconds=1.0), 'walk.txt'),
             player.play(step_lines, 'steps_first.txt')]
-    shifted = list(bench.true_g1_to_edge_nm)
+    shifted = list(bench.true_edge_count_to_nm)
     shifted[-1] += planted_shift_nm
-    bench.true_g1_to_edge_nm = tuple(shifted)
+    bench.true_edge_count_to_nm = tuple(shifted)
     logs.append(player.play(step_lines, 'steps_second.txt'))
 
     session_analysis = analyse(workspace, logs)
     runs = session_analysis.single_step_runs
     assert [run.run_log_name for run in runs] == ['steps_first.txt', 'steps_second.txt']
     for run in runs:
-        true_slope = np.polyval(np.polyder(bench.true_g1_to_edge_nm),
+        true_slope = np.polyval(np.polyder(bench.true_edge_count_to_nm),
                                 np.polyval(master['manual_g1']['wl_to_g1'], 800))
         assert run.slope_nm_per_step == pytest.approx(true_slope, abs=0.01)
         assert run.residual_rms_nm < 0.03
@@ -514,7 +518,7 @@ def test_repeatability_is_drawn_from_the_mean_when_the_start_frame_is_missing():
 
 
 def test_without_axis_references_the_edges_are_off_by_the_axis_error_and_it_warns(workspace):
-    bench = SimulatedStage1Bench(axis_error_nm=lambda steps: 0.4, **SMALL_BENCH)
+    bench = SimulatedFilterBench(axis_error_nm=lambda steps: 0.4, **SMALL_BENCH)
     session_analysis = analyse(workspace, play_session(workspace, bench,
                                                        with_axis_references=False))
     fit = session_analysis.calibration
@@ -525,7 +529,7 @@ def test_without_axis_references_the_edges_are_off_by_the_axis_error_and_it_warn
 
 def test_an_edge_that_does_not_move_with_g1_fails(workspace):
     """The intermediate slit left in: the edge on the CCD is that slit's, fixed (2026-11-17)."""
-    bench = SimulatedStage1Bench(true_g1_to_edge_nm=(0.0, -0.01, 803.0), **SMALL_BENCH)
+    bench = SimulatedFilterBench(true_edge_count_to_nm=(0.0, -0.01, 803.0), **SMALL_BENCH)
     session_analysis = analyse(workspace, play_session(workspace, bench, centres=(800,),
                                                        with_steps=False,
                                                        with_repeatability=False))
@@ -534,16 +538,16 @@ def test_an_edge_that_does_not_move_with_g1_fails(workspace):
 
 def test_a_grating_that_does_not_return_shows_in_the_repeatability_gate(workspace):
     """The edge jumps 0.5 nm after the gratings' second excursion: only 'gratings' spreads."""
-    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    bench = SimulatedFilterBench(**SMALL_BENCH)
     logs = play_session(workspace, bench, centres=(760, 800, 840), with_axis_references=False,
                         with_steps=False, with_repeatability=False)
     master = load_master()
     player = RunFilePlayer(bench, workspace['data'], workspace['logs'], master)
     lines = run_files.repeatability_lines(800, CHIP_PLACEMENT, cycles=2)
     jump_at = max(index for index, line in enumerate(lines) if line == 'sg 920')
-    original = bench.true_g1_to_edge_nm
+    original = bench.true_edge_count_to_nm
     logs.append(player.play(lines[:jump_at], 'repeatability_a.txt'))
-    bench.true_g1_to_edge_nm = (original[0], original[1], original[2] + 0.5)
+    bench.true_edge_count_to_nm = (original[0], original[1], original[2] + 0.5)
     logs.append(player.play(lines[jump_at:], 'repeatability_b.txt'))
     session_analysis = analyse(workspace, logs)
     repeatability = session_analysis.repeatability
@@ -555,7 +559,7 @@ def test_a_grating_that_does_not_return_shows_in_the_repeatability_gate(workspac
 # ---------------------------------------------------------------------------- command line
 
 def test_fit_command_writes_a_report_and_applies_only_when_asked(workspace):
-    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    bench = SimulatedFilterBench(**SMALL_BENCH)
     logs = play_session(workspace, bench)
     master_copy = os.path.join(workspace['calibration'], 'master.json')
     shutil.copy(MASTER_PATH, master_copy)
@@ -602,7 +606,7 @@ def test_fit_command_writes_a_report_and_applies_only_when_asked(workspace):
 
 
 def test_apply_is_refused_when_a_gate_fails(workspace):
-    bench = SimulatedStage1Bench(true_g1_to_edge_nm=(0.0, -0.01, 803.0), **SMALL_BENCH)
+    bench = SimulatedFilterBench(true_edge_count_to_nm=(0.0, -0.01, 803.0), **SMALL_BENCH)
     logs = play_session(workspace, bench, centres=(800,), with_steps=False,
                         with_repeatability=False)
     master_copy = os.path.join(workspace['calibration'], 'master.json')
@@ -756,10 +760,10 @@ def g2_bench(offset_steps=G2_TRUE_OFFSET_STEPS, master=None, **overrides):
     edges = np.polyval(master['manual_g1']['g1_to_wl'], g1_counts)
     g2_centres = np.polyval(master['manual_g2']['wl_to_g2'], edges) + offset_steps
     settings = dict(SMALL_BENCH, band_row=100.0, band_rows_per_g2_step=1.5, pinhole_in=True,
-                    true_g1_to_edge_nm=tuple(master['manual_g1']['g1_to_wl']),
+                    true_edge_count_to_nm=tuple(master['manual_g1']['g1_to_wl']),
                     true_g1_to_g2_centre=tuple(np.polyfit(g1_counts, g2_centres, 4)))
     settings.update(overrides)
-    return SimulatedStage1Bench(**settings)
+    return SimulatedFilterBench(**settings)
 
 
 def play_g2_scans(workspace, bench, centres=(760, 840, 920), pinhole='stage2', master=None,
@@ -904,7 +908,6 @@ def test_fit_residual_gate_passes_to_0_20_nm_and_fails_above_0_30_nm():
     from types import SimpleNamespace
     from filter_calibration.analysis import PolynomialFit
     from filter_calibration.calibration_checks import EdgeCheckLimits, check_fit_residual
-    from wavelength_calibration.calibration_checks import PASS
 
     def verdict_for_rms(rms_nm):
         residuals = list(np.array([1.0, -1.0] * 15) * rms_nm)
@@ -953,8 +956,8 @@ CORE_BENCH = dict(SMALL_BENCH, band_sigma_rows=1.0)     # 2.4 rows FWHM, the cor
 def lobe_bench_of(bench):
     """The diffuse light 10 rows below the core whose edge is 4.5 nm redder (RAM-F8): light
     only, no bias or noise, to be added to the core's frame."""
-    a, b, c = bench.true_g1_to_edge_nm
-    return replace(bench, true_g1_to_edge_nm=(a, b, c + LOBE_EDGE_SHIFT_NM),
+    a, b, c = bench.true_edge_count_to_nm
+    return replace(bench, true_edge_count_to_nm=(a, b, c + LOBE_EDGE_SHIFT_NM),
                    band_row=bench.band_row + 10, band_sigma_rows=3.5,
                    band_peak_counts=0.6 * bench.band_peak_counts, stray_light_counts=0.0,
                    bias_counts=0.0, noise_counts=0.0, random_seed=bench.random_seed + 1)
@@ -972,7 +975,7 @@ def add_lobe_to_saved_frame(path, bench, edge_count, triax_steps):
 def session_with_a_lobe_frame(workspace):
     """(bench, logs, damaged frame's file key, its true edge on the frame's axis): a played
     session whose walk frame nearest g1 +0 at 800 nm has the second light component added."""
-    bench = SimulatedStage1Bench(**CORE_BENCH)
+    bench = SimulatedFilterBench(**CORE_BENCH)
     logs = play_session(workspace, bench, with_steps=False, with_repeatability=False)
     first_pass = analyse(workspace, logs)
     walk_at_800 = [frame for frame in first_pass.walk_frames_with_edges()
@@ -1048,7 +1051,7 @@ def test_columns_for_wavelengths_is_inclusive_clipped_and_order_free():
 
 
 def test_manual_rows_recover_the_core_edge_where_the_automatic_fit_sums_two_lights():
-    bench = SimulatedStage1Bench(**CORE_BENCH)
+    bench = SimulatedFilterBench(**CORE_BENCH)
     axis, triax_steps = frame_axis_nm(768.0), 98304
     core = bench.image(5, axis, triax_steps, image_height=IMAGE_HEIGHT)
     image = core + lobe_bench_of(bench).image(5, axis, triax_steps, image_height=IMAGE_HEIGHT)
@@ -1076,7 +1079,7 @@ def test_manual_rows_recover_the_core_edge_where_the_automatic_fit_sums_two_ligh
 def test_manual_rows_fit_a_band_too_faint_for_the_automatic_search():
     """The automatic search wants 300 counts of contrast to call something a band; a person can
     point at a fainter one, and the signal gate is off (they are the check)."""
-    bench = SimulatedStage1Bench(**dict(CORE_BENCH, band_peak_counts=220.0))
+    bench = SimulatedFilterBench(**dict(CORE_BENCH, band_peak_counts=220.0))
     axis, triax_steps = frame_axis_nm(768.0), 98304
     image = bench.image(5, axis, triax_steps, image_height=IMAGE_HEIGHT)
     closed = bench.image(-150, axis, triax_steps, image_height=IMAGE_HEIGHT)
@@ -1209,7 +1212,7 @@ def test_manual_rows_repair_the_calibration_a_lobe_frame_spoiled(workspace):
 
 
 def test_a_selection_naming_no_edge_frame_is_refused(workspace):
-    bench = SimulatedStage1Bench(**CORE_BENCH)
+    bench = SimulatedFilterBench(**CORE_BENCH)
     logs = play_session(workspace, bench, centres=(800,), with_steps=False,
                         with_repeatability=False)
     with pytest.raises(ManualSelectionError, match='no edge frame to fit by hand'):
@@ -1219,7 +1222,7 @@ def test_a_selection_naming_no_edge_frame_is_refused(workspace):
 
 
 def test_the_reviewer_cannot_choose_a_frame_it_was_not_offered(workspace):
-    bench = SimulatedStage1Bench(**CORE_BENCH)
+    bench = SimulatedFilterBench(**CORE_BENCH)
     logs = play_session(workspace, bench, centres=(800,), with_steps=False,
                         with_repeatability=False)
     first_pass = analyse(workspace, logs)
@@ -1292,7 +1295,7 @@ def test_manual_command_end_to_end_then_replays_exactly_and_refuses_changed_fram
 
 
 def test_cancelling_the_review_writes_nothing(workspace):
-    bench = SimulatedStage1Bench(**CORE_BENCH)
+    bench = SimulatedFilterBench(**CORE_BENCH)
     logs = play_session(workspace, bench, centres=(800,), with_steps=False,
                         with_repeatability=False)
 
@@ -1304,7 +1307,7 @@ def test_cancelling_the_review_writes_nothing(workspace):
 
 
 def test_manual_command_with_nothing_chosen_gives_the_fit_commands_result(workspace):
-    bench = SimulatedStage1Bench(**CORE_BENCH)
+    bench = SimulatedFilterBench(**CORE_BENCH)
     logs = play_session(workspace, bench, with_steps=False, with_repeatability=False)
     assert manual_command(workspace, logs, reviewer=lambda items: {}) == 0
     manual_results = read_results(newest_report(workspace))
@@ -1510,7 +1513,7 @@ def test_bundle_copies_a_run_folder_session_and_its_fit_matches_the_original(wor
     """Known answer: a session saved in run folders, bundled, gives the same calibration from the
     bundled copy as from the original files; every raw file is in the manifest with its hash."""
     from filter_calibration.bench_session_bundle import file_sha256
-    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    bench = SimulatedFilterBench(**SMALL_BENCH)
     player = RunFilePlayer(bench, workspace['data'], workspace['logs'], load_master(),
                            use_run_folders=True)
     grating_pair_at = lambda centre: run_files.GratingPair(
@@ -1558,7 +1561,7 @@ def test_bundle_of_old_layout_logs_with_an_include_and_its_refusals(workspace):
     """Logs without run folders: each frame is copied from its path under the data directory;
     --include adds a hand-typed folder. A second bundle under the same name, a malformed name and
     a dry run write nothing."""
-    bench = SimulatedStage1Bench(**SMALL_BENCH)
+    bench = SimulatedFilterBench(**SMALL_BENCH)
     logs = play_session(workspace, bench, centres=(800,), with_steps=False,
                         with_repeatability=False)
     reference_folder = os.path.join(workspace['data'], 's1ref_dark')
@@ -1691,3 +1694,78 @@ def test_a_session_mixing_both_stages_is_refused():
         stage_of_session(FramesFound(records=records))
     assert stage_of_session(FramesFound(records=records[1:])).number == 2
     assert stage_of_session(FramesFound()).number == 1
+
+
+def play_stage_2_session(workspace, bench, centres=(760, 800, 840)):
+    """A stage 2 session played on a stage 2 bench: walk, single steps, repeatability, axis
+    references, as `plan --stage 2` writes them. Returns the run log paths."""
+    master = load_master()
+    player = RunFilePlayer(bench, workspace['data'], workspace['logs'], master, stage=STAGE_2)
+    pair_at = lambda centre: run_files.GratingPair(
+        run_files.follower_steps_per_edge_step(master, centre, STAGE_2), STAGE_2)
+    logs = [player.play(run_files.edge_walk_lines(centres, CHIP_PLACEMENT, pair_at,
+                                                  exposure_seconds=1.0, stage=STAGE_2),
+                        'walk2.txt'),
+            player.play(run_files.single_step_lines(800, CHIP_PLACEMENT, pair_at(800),
+                                                    reverse_steps=2, stage=STAGE_2),
+                        'steps2.txt'),
+            player.play(run_files.repeatability_lines(800, CHIP_PLACEMENT, cycles=1,
+                                                      stage=STAGE_2), 'repeatability2.txt')]
+    bench.lamp, player.slit_width_um = ARGON_MERCURY, 50
+    logs.append(player.play(run_files.axis_reference_lines(centres, CHIP_PLACEMENT,
+                                                           stage=STAGE_2), 'axis2.txt'))
+    bench.lamp, player.slit_width_um = HALOGEN, 500
+    return logs
+
+
+def test_a_simulated_stage_2_session_recovers_the_planted_g3_calibration(workspace):
+    """Known answer: a stage 2 bench whose edge sits at a planted polynomial in the g3 count (about
+    2.1 nm per step) and whose axis reads high. The analysis reads the session as stage 2,
+    corrects the axis with the Ar-Hg frames, recovers the planted calibration, proposes manual_g3
+    and manual_g4 entries (g4 moved at the master's pairing), and reports in g3 and g4 terms."""
+    bench = SimulatedFilterBench(**dict(SMALL_BENCH, **STAGE_2_BENCH))
+    logs = play_stage_2_session(workspace, bench)
+    session_analysis = analyse(workspace, logs)
+    assert session_analysis.stage is STAGE_2
+    assert set(session_analysis.master) == {'manual_g3', 'manual_g4'}
+    fit = session_analysis.calibration
+    assert len(fit.x_values) == 27                      # 3 centres x 9 offsets
+    for count in fit.x_values:
+        assert fit(count) == pytest.approx(bench.true_edge_nm(count), abs=0.03)
+    for summary in session_analysis.centres:
+        assert summary.slope_nm_per_step == pytest.approx(2.1, abs=0.05)
+    proposed = session_analysis.proposed
+    for wavelength in (770, 800, 830):
+        count = np.polyval(proposed.wl_to_edge, wavelength)
+        assert bench.true_edge_nm(count) == pytest.approx(wavelength, abs=0.05)
+    steps = session_analysis.single_step_runs[0]
+    assert steps.slope_nm_per_step == pytest.approx(2.1, abs=0.05)
+    results = verdicts(run_edge_checks(session_analysis))
+    assert results['edge moves with g3'] == PASS and FAIL not in results.values()
+
+    assert filter_calibration_main(['fit', *logs, '--data-directory', workspace['data'],
+                                    '--report-directory', workspace['reports']]) == 0
+    report = glob.glob(os.path.join(workspace['reports'], '*'))[0]
+    with open(os.path.join(report, 'results.json')) as results_file:
+        saved = json.load(results_file)
+    assert saved['format'] == 'stage2_edge_calibration/1'
+    assert 'g3_count' in saved['frames'][0] and 'g1_count' not in saved['frames'][0]
+    assert set(saved['proposed_master_entries']) >= {'g3_to_wl', 'wl_to_g3', 'wl_to_g4',
+                                                     'g4_to_wl'}
+    assert os.path.isfile(os.path.join(report, 'g3_calibration.png'))
+    with open(os.path.join(report, 'report.txt')) as report_file:
+        text = report_file.read()
+    assert text.startswith('Stage 2 edge calibration (g3)') and 'manual_g3.wl_to_g3' in text
+
+
+def test_plan_stage_2_writes_the_stage_2_run_files(workspace):
+    output = os.path.join(workspace['logs'], 'runfiles')
+    assert filter_calibration_main(['plan', '--stage', '2', '--exposure', '1',
+                                    '--axis-exposure', '15', '--output-directory', output]) == 0
+    assert sorted(os.listdir(output)) == ['stage2_axis_references.txt', 'stage2_edge_walk.txt',
+                                          'stage2_repeatability.txt', 'stage2_single_steps.txt']
+    with open(os.path.join(output, 'stage2_edge_walk.txt')) as walk_file:
+        walk = walk_file.read().splitlines()
+    assert 'sm 800' in walk and 'filename s2edge_t800_g3m004' in walk
+    assert any(line.startswith('# Halogen lamp in the straight section before stage 2')
+               for line in walk)

@@ -2,7 +2,7 @@
 
 _Generated from the command docstrings by `tools/build_command_reference.py`; do not edit by hand. Change the docstring and re-run the script._
 
-_Built from git 14333d1 on feature/calibration-repeat-and-docs, with uncommitted changes._
+_Built from git dcb84ef on feature/calibration-repeat-and-docs, with uncommitted changes._
 
 Type a command and its arguments at the prompt, separated by spaces, e.g. `st 800`. `help` prints the same text; `exit` closes the camera and quits.
 
@@ -1129,6 +1129,10 @@ from the repository root.
     python -m filter_calibration plan --triax-positions-from data/runfiles/stage1_edge_walk.txt
         the same, with the 'st' values copied from that edge walk (which this run replaces), for
         a walk whose positions were kept or edited by hand
+    python -m filter_calibration plan --stage 2 --exposure 1 --axis-exposure 15
+        the same for stage 2 (g3, g4 following, 'sm'; files stage2_*.txt, no pinhole scans). The
+        stage of a session is read from its frames' names, so fit, manual and bundle need no
+        option for it
     python -m filter_calibration fit data/runfile_logs/stage1_*_20261201_*.txt
         analyses the edge session those run logs recorded (here, every stage 1 run of
         2026-12-01): report, results.json and plots in

@@ -923,7 +923,7 @@ from filter_calibration.g2_analysis import analyse_g2_session
 from filter_calibration.g2_checks import run_g2_checks
 from filter_calibration.session import read_session
 from filter_calibration.simulated_bench import (ARGON_MERCURY, HALOGEN,
-                                                SimulatedStage1Bench)
+                                                SimulatedFilterBench)
 
 
 def _write_run_file(lines):
@@ -1250,7 +1250,7 @@ def test_stage1_edge_calibration_workflow_recovers_the_simulated_bench():
     data_directory = interface.dataDir
     log_directory = os.path.join(data_directory, 'runfile_logs')
     logs_before = _run_log_names()
-    bench = SimulatedStage1Bench(band_row=500.0)
+    bench = SimulatedFilterBench(band_row=500.0)
 
     chip_placement = stage1_run_files.chip_placement_from_files()
     pair_at = stage1_run_files.grating_pair_from_calibration
@@ -1318,8 +1318,8 @@ def test_stage1_g2_pinhole_workflow_recovers_the_simulated_offset():
     g2_centres = np.polyval(master['manual_g2']['wl_to_g2'],
                             np.polyval(master['manual_g1']['g1_to_wl'], g1_counts)) + \
         true_offset_steps
-    bench = SimulatedStage1Bench(band_row=500.0, pinhole_in=True, beam_sigma_steps=2.0,
-                                 true_g1_to_edge_nm=tuple(master['manual_g1']['g1_to_wl']),
+    bench = SimulatedFilterBench(band_row=500.0, pinhole_in=True, beam_sigma_steps=2.0,
+                                 true_edge_count_to_nm=tuple(master['manual_g1']['g1_to_wl']),
                                  true_g1_to_g2_centre=tuple(np.polyfit(g1_counts, g2_centres, 4)))
     lines = stage1_run_files.g2_pinhole_scan_lines(
         'stage2', [800], stage1_run_files.chip_placement_from_files(), half_range_steps=10,

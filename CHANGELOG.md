@@ -12,6 +12,18 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Stage 2 run files and a simulated stage 2 bench (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`. Issue #29.
+
+- **`python -m filter_calibration plan --stage 2`** writes `stage2_edge_walk.txt`,
+  `stage2_single_steps.txt`, `stage2_repeatability.txt` and `stage2_axis_references.txt`: `sm` to
+  each centre, g3 offsets -4..+4 with g4 following at the master's pairing, open and closed
+  frames at +/-30 steps, single steps -6..+6. `fit` reads the stage from the frames' names.
+- The simulated bench is `SimulatedFilterBench` (was `SimulatedStage1Bench`; its calibration
+  `true_edge_count_to_nm`), for either stage; `STAGE_2_BENCH` holds a stage 2 bench. A played stage
+  2 session recovers the planted g3 calibration (known-answer test).
+
 ## One package for both filter stages (2026-12-07)
 
 Branch `feature/calibration-repeat-and-docs`. DECISIONS §7; issue #29.
