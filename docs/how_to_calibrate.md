@@ -1,7 +1,6 @@
 # How to calibrate
 
-_Checked against git 7f14a26 plus the g2 pinhole scan (feature/calibration-repeat-and-docs),
-2026-11-18. Command syntax
+_Checked against git 5f97093 (feature/calibration-repeat-and-docs), 2026-12-07. Command syntax
 comes from the code: `docs/command_reference.md` (generated from the docstrings) and
 `python -m <package> --help`. If either disagrees with this page, the code is right and this
 page is out of date._
@@ -20,9 +19,10 @@ affects, then everything below it.
 | 1 | Wavelength axis: TRIAX + PIXIS | `wavelength_axis` | the camera, TRIAX grating or TRIAX has moved or been swapped | ready |
 | 1a | TRIAX re-zero | `wavelength_axis.triax_step_offset` | daily check; after a restart or lost TRIAX steps | ready |
 | 2 | Live laser wavelength | nothing stored: read off the axis at each `sl` | automatic (`livecal` toggles it) | ready |
-| 3 | Stage 1 edge: g1 (g2 follows) | `manual_g1`, `manual_g2` | after realigning stage 1, or when 1 moved the axis | ready; first full session pending |
-| 4 | g2 pointing through a pinhole | `manual_g2` offset | after 3 is applied | ready; not yet run on the bench |
-| 5 | Stage 2: g3/g4 | `manual_g3`, `manual_g4` | after realigning stage 2 | to follow (#29) |
+| 3 | Stage 1 edge: g1 (g2 follows) | `manual_g1`, `manual_g2` | after realigning stage 1, or when 1 moved the axis | in use: four bench sessions, 2026-11-18 to 2026-12-04 (RAM-F10s) |
+| 3a | Daily g1 offset check | the g1 offset and g1's home | every morning, lamp on | planned (below) |
+| 4 | g2 pointing | `manual_g2` offset | after realigning between the stages | by hand, from the band row; gate to follow (#37) |
+| 5 | Stage 2: g3/g4 | `manual_g3`, `manual_g4` | after realigning stage 2 | planned (#29) |
 | 6 | Polarisation response | not yet defined | before choosing the periscope geometry | to follow |
 
 ## How every calibration package works
@@ -49,6 +49,13 @@ will follow it too:
    wrote.
 
 Send the report folder for review before applying.
+
+**Where the evidence goes.** The report folders are written inside this repository's `data/`
+(git-ignored, per machine). A session worth keeping becomes a bench session folder in the
+private `raman-notebook` (`bench_sessions/<date>_<what>/`): its raw frames frozen with a
+checksum manifest, its run logs, the master calibration in use that day, and the fit re-run
+there by `bench_sessions/run_calibration_fits.py`. Findings cite those folders, not the reports
+in `data/`.
 
 ## 1. Wavelength axis (TRIAX + PIXIS)
 
@@ -100,16 +107,37 @@ reads its wavelength off the axis from 1. It is only as good as 1.
 **What it does.** It sets g1 so stage 1's cutoff edge sits at the wavelength `sg` is given. g2
 moves with g1 at the pairing ratio of the calibration in use.
 
+**What it cannot change.** The edge is the cleaved edge of stage 1's laser-injection mirror.
+Where the cutoff sits relative to the laser can only be changed by moving that mirror, and that
+changes the alignment of everything after it. So the edge position is taken as it is: the
+calibration measures where it is, it does not set it.
+
+**The shape and the offset.** Once a calibration is set, the shape of g1 against wavelength
+holds: the instrument returns to the same wavelengths reliably, and the homing switches are
+reliable. What drifts is the offset, usually from an alignment change elsewhere. So the full
+walk below is needed only after realigning stage 1; day to day, only the offset is checked (3a).
+The g1 offset can come from either of:
+- the edge itself: a few frames of the halogen edge at fixed g1 counts (3a);
+- the laser: with the laser going down the microscope's optical axis and its wavelength read
+  on the TRIAX axis (2), `referencegratings <laser nm>` re-references the grating motor counts
+  to it. It rewrites the counts of all four gratings (g1-g4), not g1 alone.
+
 **Method.** Halogen light through stage 1 is imaged on the CCD, with stage 2's intermediate slit
 removed. g1 is stepped so the edge crosses the chip, at TRIAX centres from 720 to 920 nm, and
 each frame's edge is fitted. Each centre's edges are corrected with Ar-Hg lines measured at that
-centre's TRIAX position, with the slit at 50 um. A polynomial in the g1 count is then fitted
-through the corrected edges. Full method, and why the edge rather than the laser spot:
+centre's TRIAX position, with the slit at 50 um. A polynomial in the g1 count (order 2) is then
+fitted through the corrected edges. Full method, and why the edge rather than the laser spot:
 [stage 1 edge guide](stage1_edge_measurement.md), sections 1-3.
 
 **Before you start.** 1 applied, and `speccalzero check` passing the same day. Bench set-up (lamp,
 aperture cards, TRIAX slit at ~500 um, stage 2's intermediate slit out, exposure): stage 1 edge
 guide, section 4 "Set-up".
+
+**Exposure.** A short exposure is enough: 0.5-5 s, wherever the edge is clearly lit. The
+edge's own statistical uncertainty is below the g1 drive's scatter from 0.1 s to 300 s, and a
+longer frame does not reduce the scatter at a given wavelength. Very long frames cost time,
+lamp and temperature drift, cosmic rays and camera warming. Only the dim 880-960 nm frames
+need longer (RAM-F10s).
 
 **Commands:**
 
@@ -137,6 +165,12 @@ python -m filter_calibration fit <the same logs> --apply
 Read the gates first. The calibration plot shows each run's residuals against the fit: the walk,
 single steps and repeatability should all lie on it. The full list of what the report holds is
 in section 5 of the stage 1 edge guide.
+- **The fit residual gate** passes at <= 0.20 nm rms, warns to 0.30 nm and fails above. The g1
+  drive alone lands 0.09-0.15 nm off a straight line, in a pattern fixed in the g1 count that
+  repeats from run to run (RAM-F10s), so a walk cannot scatter much less than that; one step
+  is about 0.44 nm. Why the limits: DECISIONS section 5.
+- **More than one single-step run** in a session (a repeat is a useful check) is fine: each run
+  log is analysed, gated and plotted on its own (DECISIONS section 4).
 
 **Applying** writes `manual_g1` and `manual_g2` and appends a record to
 `calibration/stage1_edge_calibration_history.json`.
@@ -144,42 +178,76 @@ in section 5 of the stage 1 edge guide.
 **Not automated yet:** the laser's pointing offset from the edge (step 3 of the guide measures
 it by hand), the per-row edge fit, and correcting the edge width for the Ar line width.
 
-## 4. g2 pointing through a pinhole
+### 3a. Daily g1 offset check (planned)
 
-**What it does.** It sets where g2 points the beam leaving stage 1: one offset added to
-`manual_g2`. How g2 follows g1 across wavelength is already right to under a step (RAM-F5).
+A few minutes each morning: lamp on, then one command that measures only the g1 offset. Planned
+design:
+1. Home the gratings.
+2. Take the halogen edge at fixed g1 counts at a few centres (760, 800, 840 nm, about 0.5 s
+   each) and compare the edges with the calibration in use.
+3. If the offset has moved by more than 1 g1 step, shift the counts by it and set g1's home
+   with the new offset (`recalibrate_home`), so that a re-home later that day lands on the
+   day's calibration. Below 1 step, change nothing.
+4. On a day a change is found, take one Ar-Hg frame as well: it tells a g1 offset apart from a
+   TRIAX shift.
 
-**Method.** A ~1 mm pinhole sits on stage 2's entrance port axis. g2 alone is stepped across it
-at three wavelengths, with the halogen through stage 1 and the CCD as the detector. The light
-against g2 is a window, and its centre is where g2 points the beam through the pinhole. The
-centre does not depend on the beam or pinhole size, or on how the CCD responds. The same scan
-measures the band's rows per g2 step and its target row, and how well g1 and g2 are matched
-across the chip. Full method and bench steps: stage 1 edge guide, section 4 step 4.
+## 4. g2 pointing
 
-**Before you start.** 3 applied (the scan is measured against it). g2 set by hand with the laser
-through a pinhole at stage 1's exit, then the relay aligned onto stage 2's axis, in that order
-(step 4 of the guide). Camera reading the whole sensor (`roi full`, `roi binning software`).
+**What it does.** It sets where g2 points the beam leaving stage 1: one offset in `manual_g2`.
+How g2 follows g1 across wavelength is already right to under a step (RAM-F5).
 
-**Commands:**
+**Method in use: the band row.** The periscope between the stages turns stage 1's dispersion
+plane vertical, so a g2 pointing error moves the band along the TRIAX slit: about 3-5 PIXIS
+rows per g2 step. The band's row on the CCD therefore reads g2's pointing directly. Every
+stage 1 edge session already measures it (the band's row per g1 step, in the report), and g2 is
+set by stepping towards the band's usual row with the full chip read out (stage 1 edge guide,
+section 2, "Alignment mode"). A gate that reads g2's pointing from the band row in every edge
+session is issue #37.
 
-```
-runfile data/runfiles/stage1_g2_pinhole_stage2.txt     pinhole on stage 2's entrance axis
-runfile data/runfiles/stage1_g2_pinhole_stage1.txt     once, pinhole at stage 1's exit
-python -m filter_calibration fit-g2 data/runfile_logs/stage1_g2_pinhole_*_<YYYYMMDD>_*.txt
-python -m filter_calibration fit-g2 <the same logs> --apply
-```
+**Not in use: the pinhole scan.** `python -m filter_calibration fit-g2` and the
+`stage1_g2_pinhole_*.txt` run files scan g2 across a pinhole on stage 2's entrance axis (stage 1
+edge guide, section 4 step 4). The code is kept and tested, but the band row has replaced it on
+the bench and it has never been run there.
 
-**Reading the result.** The report folder is `data/filter_calibration_reports/stage1_g2_<time>/`.
-In `g2_pinhole.png`, each profile should be symmetric and the offsets should agree between
-centres; the stage 1 exit scans should match the stage 2 ones. **Applying** adds the offset
-to `manual_g2` (both directions) and records it in the same history file as 3.
+## 5. Stage 2: g3/g4 (planned, issue #29)
 
-## 5. Stage 2: g3/g4 (to follow)
+**What it will do.** Set g3 so stage 2's cutoff edge (its intermediate slit) sits at the
+wavelength `sm` is given, with g4 pointing the beam into the TRIAX.
 
-To be built on the same pattern as 3: issue #29.
+**Planned method.**
+- **The lamp bypasses stage 1.** The halogen lamp is moved to the straight section before
+  stage 2, so stage 1's edge cannot clip stage 2's. (With the lamp at the sample, and stage 1
+  at the same wavelength as stage 2, the camera would see the redder of the two edges, or a
+  blend of both, and the walk would be distorted.)
+- **Alignment of the lamp.** Two irises in that straight section, between the mirrors, define
+  stage 2's entrance axis. Set them on stage 1's output, with the laser in alignment mode
+  (stage 1 edge guide, section 2: g1 turned so the laser is reflected back past the edge,
+  passing deliberately on the red side and on through the set-up). Then align the lamp
+  through both irises.
+- **The walk.** Stage 2's intermediate slit in, TRIAX slit about 500 um, laser off. At each
+  centre, `st` puts it mid-chip and `sm <centre>` sets g3 and g4 (g1 and g2 are not moved), then
+  g3 is stepped through offsets. One g3 step moves stage 2's edge about 2.1 nm (stage 2 has
+  300 grooves/mm gratings on stage 2's original motors), so the walk is coarser than stage
+  1's. The Ar-Hg axis references are taken as in 3.
+- **A g4 walk.** With the TRIAX slit narrowed, g4 alone is stepped and the intensity of the
+  filtered light through the slit is recorded. The maximum gives g4's best alignment at each
+  wavelength, which shows whether g4 follows g3. If the g4 maxima do not track the g3 edge,
+  there is residual dispersion between the two.
+- **No band-row analysis.** Stage 2 sends its light into the TRIAX in-plane, with no periscope,
+  so a g4 pointing error is not expected to move the band along the slit, as a g2 error does
+  in stage 1. The analysis will know which stage it is reading and skip the row analysis for
+  stage 2.
+- **Gates.** Stage 2's edge width and drive scatter have not been measured, so its fit residual
+  gate reports the number without a pass limit until the first sessions set one.
+
+**g3 and g4 in the calibration in use.** `manual_g3` and `manual_g4` are each a straight line,
+unchanged since at least July 2025: g4 turns opposite to g3, but at a slope 3 % smaller
+(-0.456 against 0.470 steps/nm), so g3 + g4 drifts from 0 at 700 nm to about +3 steps at
+940 nm. It is not recorded whether that difference was put in on purpose (g4 compensating
+residual dispersion into the TRIAX) or is fit error. The g4 walk will measure it.
 
 ## 6. Polarisation response (to follow)
 
 The response of the instrument to each polarisation. It is needed before choosing the periscope
-geometry. The pinhole scan in 4 works in any geometry, but reading g2's pointing from the band
-row (issues #37, #38) needs the current frame-flipping periscope.
+geometry. Reading g2's pointing from the band row (4, issues #37, #38) needs the current
+frame-flipping periscope; the pinhole scan in 4 works in any geometry.
