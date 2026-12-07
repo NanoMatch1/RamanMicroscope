@@ -28,6 +28,7 @@ from filter_calibration.calibration_checks import run_edge_checks
 from filter_calibration.edge_fit import analyse_edge_frame, attempt_edge_fit, fit_edge
 from filter_calibration.session import read_session
 from filter_calibration.simulated_bench import ARGON_MERCURY, HALOGEN, SimulatedStage1Bench
+from wavelength_calibration import run_frames
 from wavelength_calibration.calibration_checks import FAIL, WARN
 
 MASTER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calibration',
@@ -51,8 +52,14 @@ def frame_axis_nm(st_wavelength_nm, columns=1024):
 class RunFilePlayer:
     """Plays run file lines as the application would, for the commands the run files use."""
 
-    def __init__(self, bench, data_directory, log_directory, master, slit_width_um=500):
+    def __init__(self, bench, data_directory, log_directory, master, slit_width_um=500,
+                 use_run_folders=False):
+        """use_run_folders: save each log's frames in its own run folder and name it in the log's
+        header, as `runfile` does; otherwise in data_directory/<frame name>/ with no header line,
+        as the logs from before run folders existed."""
         self.bench, self.data_directory, self.log_directory = bench, data_directory, log_directory
+        self.use_run_folders = use_run_folders
+        self.frames_directory = data_directory
         self.master = master
         self.motor_counts = {'g1': 0, 'g2': 0}
         self.st_wavelength_nm = 800.0
@@ -65,8 +72,12 @@ class RunFilePlayer:
 
     def play(self, lines, log_name):
         log_path = os.path.join(self.log_directory, log_name)
+        if self.use_run_folders:
+            self.frames_directory = run_frames.run_frames_directory(log_path)
         with open(log_path, 'w') as log:
             log.write(f'# run file: {log_name}\n')
+            if self.use_run_folders:
+                log.write(f'# {run_frames.data_folder_header_line(log_path)}\n')
             for line in lines:
                 if not line.strip() or line.startswith('#'):
                     continue
@@ -105,7 +116,7 @@ class RunFilePlayer:
 
     def _save_frame(self):
         name = self.pending_name
-        folder = os.path.join(self.data_directory, name)
+        folder = os.path.join(self.frames_directory, name)
         os.makedirs(folder, exist_ok=True)
         index = len(os.listdir(folder))
         axis = frame_axis_nm(self.st_wavelength_nm)
@@ -311,6 +322,100 @@ def test_session_takes_the_newest_frames_when_older_ones_share_a_name(workspace)
     assert found.older_frames_present == ['s1edge_t800_g1p000']
     assert record.slit_width_um == 500 and record.triax_steps is not None
     assert record.g1_count is not None
+
+
+PROBE_RUN = ['sg 800', 'rg', 'allmotors', 'filename s1ref_probe', 'acquire']
+
+
+def play_probe_runs(workspace, log_names, use_run_folders=True, log_directory=None):
+    """One frame of the same name taken by each of the logs (a bench re-running the same run
+    file); returns the run log paths."""
+    player = RunFilePlayer(SimulatedStage1Bench(**SMALL_BENCH), workspace['data'],
+                           log_directory or workspace['logs'], load_master(),
+                           use_run_folders=use_run_folders)
+    return [player.play(PROBE_RUN, log_name) for log_name in log_names]
+
+
+def test_each_run_log_reads_the_frames_of_its_own_run_folder(workspace):
+    """The same frame name taken by two runs: each log finds its own run's frame, at index 0, and
+    neither sees the other's as an older frame (the ambiguity the run folders exist to remove)."""
+    first_log, second_log = play_probe_runs(workspace, ['probe_20261204_100000.txt',
+                                                        'probe_20261204_110000.txt'])
+    for log_path in (first_log, second_log):
+        found = read_session([log_path], workspace['data'])
+        [record] = found.records
+        run_name = os.path.splitext(os.path.basename(log_path))[0]
+        assert record.frame_path == os.path.join(
+            workspace['logs'], run_name, 's1ref_probe', 's1ref_probe_000000.npz'), \
+            "the run's folder beside its log"
+        assert not found.older_frames_present and not found.missing_frames
+    both = read_session([first_log, second_log], workspace['data'])
+    assert len({record.frame_path for record in both.records}) == 2
+
+
+def test_a_log_without_a_data_folder_line_searches_the_data_directory_but_not_run_folders(
+        workspace):
+    """Logs from before run folders existed find their frames under the data directory by name,
+    and do not take a same-named frame of a newer run's folder (here kept in the same data
+    directory, as a session folder's data/raw/ keeps them) for an older frame."""
+    [legacy_log] = play_probe_runs(workspace, ['legacy_20261120_100000.txt'],
+                                   use_run_folders=False)
+    [newer_log] = play_probe_runs(workspace, ['newer_20261204_100000.txt'],
+                                  log_directory=workspace['data'])
+    assert os.path.isfile(os.path.join(workspace['data'], 'newer_20261204_100000', 's1ref_probe',
+                                       's1ref_probe_000000.npz'))
+    found = read_session([legacy_log], workspace['data'])
+    [record] = found.records
+    assert record.frame_path == os.path.join(workspace['data'], 's1ref_probe',
+                                             's1ref_probe_000000.npz')
+    assert not found.older_frames_present
+    [newer_record] = read_session([newer_log], workspace['data']).records
+    assert 'newer_20261204_100000' in newer_record.frame_path
+
+
+def test_a_run_folder_that_cannot_be_found_is_reported_and_its_frames_are_missing(workspace):
+    [log_path] = play_probe_runs(workspace, ['probe_20261204_100000.txt'])
+    shutil.rmtree(os.path.join(workspace['logs'], 'probe_20261204_100000'))
+    found = read_session([log_path], workspace['data'])
+    assert found.missing_frames == ['s1ref_probe']
+    assert found.missing_run_folders == [os.path.join(workspace['logs'], 'probe_20261204_100000')]
+
+
+def test_an_archived_log_finds_its_run_folder_beside_it_or_in_the_data_directory(workspace):
+    """Archive = the log and its run folder copied together, anywhere (no setting); or a session
+    folder that keeps the logs in one place and the run folders in the data directory."""
+    [log_path] = play_probe_runs(workspace, ['probe_20261204_100000.txt'])
+    run_folder = os.path.join(workspace['logs'], 'probe_20261204_100000')
+    archive = os.path.join(workspace['reports'], 'archive')
+    os.makedirs(archive)
+    shutil.move(log_path, archive)
+    shutil.move(run_folder, archive)
+    found = read_session([os.path.join(archive, 'probe_20261204_100000.txt')],
+                         workspace['data'])
+    [record] = found.records
+    assert record.frame_path == os.path.join(archive, 'probe_20261204_100000', 's1ref_probe',
+                                             's1ref_probe_000000.npz')
+    assert not found.missing_frames and not found.missing_run_folders
+
+    split_logs = os.path.join(workspace['reports'], 'logs_only')
+    os.makedirs(split_logs)
+    shutil.move(os.path.join(archive, 'probe_20261204_100000.txt'), split_logs)
+    shutil.move(os.path.join(archive, 'probe_20261204_100000'), workspace['data'])
+    found = read_session([os.path.join(split_logs, 'probe_20261204_100000.txt')],
+                         workspace['data'])
+    assert not found.missing_frames and not found.missing_run_folders
+    assert found.records[0].frame_path.startswith(workspace['data'])
+
+
+def test_the_data_folder_line_is_read_from_the_header_only(workspace):
+    log_path = os.path.join(workspace['logs'], 'probe_20261204_100000.txt')
+    assert run_frames.data_folder_header_line(log_path) == 'data folder: probe_20261204_100000'
+    with open(log_path, 'w') as log:
+        log.write('# run file: x\n# data folder: probe_20261204_100000\n')
+    assert run_frames.read_data_folder(log_path) == 'probe_20261204_100000'
+    with open(log_path, 'w') as log:
+        log.write('# run file: x\n2026-12-04T10:00:00\tsg 800\tTrue\n# data folder: elsewhere\n')
+    assert run_frames.read_data_folder(log_path) is None
 
 
 # ---------------------------------------------------------------------------- the analysis
@@ -530,6 +635,110 @@ def test_plan_command_writes_every_run_file(workspace):
         assert sum(line.strip() == 'acquire' for line in run_file) == 21
 
 
+# ---------------------------------------------------------------------------- TRIAX positions
+
+def st_values_in(directory, run_file_name):
+    """Every 'st' wavelength a written run file sends, in order."""
+    with open(os.path.join(directory, run_file_name)) as run_file:
+        return [float(line.split()[1]) for line in run_file.read().splitlines()
+                if line.startswith('st ')]
+
+
+def write_plan(directory, triax_positions_from=None):
+    run_files.write_all_run_files(
+        directory, centres_nm=[720, 760, 800, 840], single_step_centre_nm=800,
+        repeatability_centre_nm=800, repeatability_cycles=1, exposure_seconds=0.5,
+        axis_exposure_seconds=5, chip_placement=CHIP_PLACEMENT, g2_centres_nm=[760, 840, 920],
+        g2_half_range_steps=2, triax_positions_from=triax_positions_from)
+
+
+def test_the_aim_offset_is_added_to_every_st_wavelength():
+    """Known answer: centre - (512 - 100) * 0.08 + 0.1; the master-calibration placement carries it."""
+    placement = run_files.ChipPlacement(target_pixel=100, nm_per_pixel=0.08, aim_offset_nm=0.1)
+    assert placement.st_wavelength_for_chip_centre(800) == pytest.approx(800 - 412 * 0.08 + 0.1)
+    assert run_files.ChipPlacement(100, 0.08).st_wavelength_for_chip_centre(800) == \
+        pytest.approx(800 - 412 * 0.08)
+    assert run_files.chip_placement_from_files().aim_offset_nm == run_files.TRIAX_AIM_OFFSET_NM == 0.1
+
+
+def test_every_run_file_of_one_plan_aims_the_triax_at_a_centre_with_the_same_st(workspace):
+    write_plan(workspace['logs'])
+    st_by_centre = {centre: CHIP_PLACEMENT.st_wavelength_for_chip_centre(centre)
+                    for centre in (720, 760, 800, 840, 920)}
+    expected_to_one_decimal = {centre: float(f'{st_nm:.1f}')
+                               for centre, st_nm in st_by_centre.items()}
+    with open(os.path.join(workspace['logs'], 'stage1_edge_walk.txt')) as walk_file:
+        walk_positions = run_files.read_triax_positions(walk_file.read().splitlines())
+    assert walk_positions == {centre: expected_to_one_decimal[centre]
+                              for centre in (720, 760, 800, 840)}
+    assert set(st_values_in(workspace['logs'], 'stage1_axis_references.txt')) == \
+        set(walk_positions.values())
+    assert set(st_values_in(workspace['logs'], 'stage1_single_steps.txt')) == \
+        {walk_positions[800]}
+    assert set(st_values_in(workspace['logs'], 'stage1_repeatability.txt')) <= \
+        set(walk_positions.values()) | {expected_to_one_decimal[920]}
+    for pinhole_file in ('stage1_g2_pinhole_stage2.txt', 'stage1_g2_pinhole_stage1.txt'):
+        assert st_values_in(workspace['logs'], pinhole_file) == \
+            [expected_to_one_decimal[760], expected_to_one_decimal[840],
+             expected_to_one_decimal[920]]
+
+
+def edit_walk_positions(walk_path, new_st_by_old_st):
+    """Rewrite the walk's 'st' lines by hand, as a kept or edited walk differs from a new plan."""
+    with open(walk_path) as walk_file:
+        lines = walk_file.read().splitlines()
+    edited = [f'st {new_st_by_old_st[float(line.split()[1])]}' if line.startswith('st ') else line
+              for line in lines]
+    with open(walk_path, 'w') as walk_file:
+        walk_file.write('\n'.join(edited) + '\n')
+
+
+def test_plan_copies_the_edge_walks_triax_positions_into_every_other_run_file(workspace):
+    """The walk's own values (hand-kept, here 0.1 nm above what the chip placement gives) are
+    what the axis references, single steps, repeatability (its away visits too) and pinhole scans
+    aim the TRIAX at; a centre the walk lacks (920 nm) is computed and reported. The walk being
+    read is the one the command replaces."""
+    write_plan(workspace['logs'])
+    walk_path = os.path.join(workspace['logs'], 'stage1_edge_walk.txt')
+    computed = {centre: float(f'{CHIP_PLACEMENT.st_wavelength_for_chip_centre(centre):.1f}')
+                for centre in (720, 760, 800, 840, 920)}
+    edit_walk_positions(walk_path, {computed[centre]: round(computed[centre] + 0.1, 1)
+                                    for centre in (720, 760, 800, 840)})
+    kept = {centre: round(computed[centre] + 0.1, 1) for centre in (720, 760, 800, 840)}
+    with open(walk_path) as walk_file:
+        assert run_files.read_triax_positions(walk_file.read().splitlines()) == kept
+
+    write_plan(workspace['logs'], triax_positions_from=walk_path)
+
+    assert set(st_values_in(workspace['logs'], 'stage1_edge_walk.txt')) == set(kept.values())
+    assert st_values_in(workspace['logs'], 'stage1_axis_references.txt') == \
+        [kept[centre] for centre in (720, 760, 800, 840)]
+    assert set(st_values_in(workspace['logs'], 'stage1_single_steps.txt')) == {kept[800]}
+    assert set(st_values_in(workspace['logs'], 'stage1_repeatability.txt')) == \
+        {kept[800], kept[720], computed[920]}
+    assert st_values_in(workspace['logs'], 'stage1_g2_pinhole_stage2.txt') == \
+        [kept[760], kept[840], computed[920]]
+
+
+def test_triax_positions_copying_reports_centres_it_could_not_copy(workspace, capsys):
+    write_plan(workspace['logs'])
+    capsys.readouterr()
+    write_plan(workspace['logs'],
+               triax_positions_from=os.path.join(workspace['logs'], 'stage1_edge_walk.txt'))
+    report_line = next(line for line in capsys.readouterr().out.splitlines()
+                       if line.startswith('[triax_positions]'))
+    assert '720 nm -> st' in report_line
+    assert 'computed from the chip placement: [920]' in report_line
+
+
+def test_reading_triax_positions_ignores_away_visits_and_refuses_a_contradiction():
+    lines = ['# walk', 'st 688.1', 'sg 720', 'rg', 'st 728.1', '', 'sg 760',
+             'st 888.0', 'st 768.0', 'rg']          # the last pair is a repeatability visit
+    assert run_files.read_triax_positions(lines) == {720: 688.1, 760: 728.1}
+    with pytest.raises(ValueError, match='720 nm has two'):
+        run_files.read_triax_positions(['st 688.1', 'sg 720', 'st 688.0', 'sg 720'])
+
+
 # ---------------------------------------------------------------------------- g2 pinhole scans
 
 from filter_calibration.g2_analysis import analyse_g2_session
@@ -714,3 +923,494 @@ def test_fit_residual_gate_passes_to_0_20_nm_and_fails_above_0_30_nm():
     assert verdict_for_rms(0.299) == WARN
     assert verdict_for_rms(0.301) == FAIL
     assert verdict_for_rms(0.700) == FAIL
+
+
+# ---------------------------------------------------------------------------- manual review
+# DECISIONS §3: frames fitted by hand. The known answer is a frame with a second light component
+# (RAM-F8): the automatic fit sums it with the core and is several nm off; the core's rows alone
+# give the true edge.
+
+from dataclasses import replace
+from types import SimpleNamespace
+
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+
+from filter_calibration.analysis import FrameAnalysis
+from filter_calibration.edge_fit import EdgeFit, FrameEdgeResult
+from filter_calibration.manual_review import (ManualSelection, ManualSelectionError,
+                                              ReviewSettings, columns_for_wavelengths,
+                                              fit_manual_selection, frames_needing_review,
+                                              rows_per_column_of)
+from filter_calibration.manual_review_session import (ReviewCancelled, build_review_items,
+                                                      review_session)
+from filter_calibration.manual_review_window import (ACCEPTED, FrameReviewView, OverviewState,
+                                                     OverviewView)
+from filter_calibration.session import FrameRecord
+
+LOBE_EDGE_SHIFT_NM = 4.5
+CORE_BENCH = dict(SMALL_BENCH, band_sigma_rows=1.0)     # 2.4 rows FWHM, the core of 2026-11-23
+
+
+def lobe_bench_of(bench):
+    """The diffuse light 10 rows below the core whose edge is 4.5 nm redder (RAM-F8): light
+    only, no bias or noise, to be added to the core's frame."""
+    a, b, c = bench.true_g1_to_edge_nm
+    return replace(bench, true_g1_to_edge_nm=(a, b, c + LOBE_EDGE_SHIFT_NM),
+                   band_row=bench.band_row + 10, band_sigma_rows=3.5,
+                   band_peak_counts=0.6 * bench.band_peak_counts, stray_light_counts=0.0,
+                   bias_counts=0.0, noise_counts=0.0, random_seed=bench.random_seed + 1)
+
+
+def add_lobe_to_saved_frame(path, bench, g1_count, triax_steps):
+    with np.load(path, allow_pickle=False) as stored:
+        arrays = {name: stored[name] for name in stored.files}
+    lobe = lobe_bench_of(bench).image(g1_count, arrays['wavelength'], triax_steps,
+                                      image_height=IMAGE_HEIGHT)
+    arrays['image'] = (arrays['image'] + lobe).astype(np.float32)
+    np.savez(path, **arrays)
+
+
+def session_with_a_lobe_frame(workspace):
+    """(bench, logs, damaged frame's file key, its true edge on the frame's axis): a played
+    session whose walk frame nearest g1 +0 at 800 nm has the second light component added."""
+    bench = SimulatedStage1Bench(**CORE_BENCH)
+    logs = play_session(workspace, bench, with_steps=False, with_repeatability=False)
+    first_pass = analyse(workspace, logs)
+    walk_at_800 = [frame for frame in first_pass.walk_frames_with_edges()
+                   if frame.record.frame_name.centre_nm == 800]
+    damaged = min(walk_at_800, key=lambda frame: abs(frame.record.frame_name.g1_offset_steps))
+    add_lobe_to_saved_frame(damaged.record.frame_path, bench, damaged.record.g1_count,
+                            damaged.record.triax_steps)
+    truth = bench.true_edge_nm(damaged.record.g1_count) + \
+        bench.axis_error_nm(damaged.record.triax_steps)
+    return bench, logs, damaged.record.file_key, truth
+
+
+def core_rows_reviewer(half_height_rows=3.0, choose=lambda item: item.flagged):
+    """A reviewer that picks the rows within half_height_rows of the band's start row, for the
+    frames `choose` accepts: what a person dragging over the core does."""
+    def reviewer(items):
+        return {item.name: ManualSelection(
+            first_row=float(np.mean(item.start_rows)) - half_height_rows,
+            last_row=float(np.mean(item.start_rows)) + half_height_rows,
+            rows_per_column=item.rows_per_column) for item in items if choose(item)}
+    return reviewer
+
+
+def frame_of(analysis, file_key):
+    return next(frame for frame in analysis.frames if frame.record.file_key == file_key)
+
+
+def test_edge_fit_in_a_chosen_column_range_is_not_taken_by_a_bigger_light_step_outside_it():
+    axis = frame_axis_nm(790.0)
+    signal = synthetic_band_signal(axis, 800.0, height=12000.0) + \
+        synthetic_band_signal(axis, 806.0, height=20000.0, noise=0.0)
+    default_fit = fit_edge(signal, axis)
+    assert abs(default_fit.edge_nm - 806.0) > 3.0, "the first rise is the one at 800 nm"
+    first, last = columns_for_wavelengths(axis, 803.0, 825.0)
+    fit, reason = attempt_edge_fit(signal, axis, column_range=(first, last))
+    assert fit is not None, reason
+    assert fit.edge_nm == pytest.approx(806.0, abs=0.05)
+    assert fit.fit_window == (first, last + 1)
+
+
+def test_edge_fit_in_a_column_range_too_short_for_a_rise_says_so():
+    axis = frame_axis_nm(790.0)
+    signal = synthetic_band_signal(axis, 800.0)
+    fit, reason = attempt_edge_fit(signal, axis, column_range=(200, 230))
+    assert fit is None and 'chosen x range' in reason
+
+
+def test_columns_for_wavelengths_is_inclusive_clipped_and_order_free():
+    axis = frame_axis_nm(790.0)
+    assert columns_for_wavelengths(axis, 800.0, 790.0) == columns_for_wavelengths(axis, 790.0,
+                                                                                   800.0)
+    first, last = columns_for_wavelengths(axis, 700.0, 2000.0)
+    assert (first, last) == (0, len(axis) - 1)
+    assert columns_for_wavelengths(axis[::-1], axis[100], axis[200]) == (
+        len(axis) - 201, len(axis) - 101)
+
+
+def test_manual_rows_recover_the_core_edge_where_the_automatic_fit_sums_two_lights():
+    bench = SimulatedStage1Bench(**CORE_BENCH)
+    axis, triax_steps = frame_axis_nm(768.0), 98304
+    core = bench.image(5, axis, triax_steps, image_height=IMAGE_HEIGHT)
+    image = core + lobe_bench_of(bench).image(5, axis, triax_steps, image_height=IMAGE_HEIGHT)
+    closed = bench.image(-150, axis, triax_steps, image_height=IMAGE_HEIGHT)
+    truth = bench.true_edge_nm(5) + bench.axis_error_nm(triax_steps)
+
+    automatic = analyse_edge_frame(image, axis, closed)
+    assert abs(automatic.edge.edge_nm - truth) > 1.0 and automatic.edge.width_nm > 2.0
+
+    centre_row = automatic.band_row_at_centre
+    selection = ManualSelection(centre_row - 3, centre_row + 3,
+                                rows_per_column_of(automatic, axis))
+    manual = fit_manual_selection(image, axis, closed, selection)
+    assert manual.edge.edge_nm == pytest.approx(truth, abs=0.03)
+    assert manual.edge.width_nm == pytest.approx(bench.edge_width_nm, abs=0.1)
+    assert manual.band_row_at_centre == pytest.approx(centre_row, abs=0.01)
+
+    columns = columns_for_wavelengths(axis, truth - 4.0, truth + 8.0)
+    on_columns = fit_manual_selection(image, axis, closed, replace(
+        selection, first_column=columns[0], last_column=columns[1]))
+    assert on_columns.edge.edge_nm == pytest.approx(truth, abs=0.03)
+    assert on_columns.edge.fit_window == (columns[0], columns[1] + 1)
+
+
+def test_manual_rows_fit_a_band_too_faint_for_the_automatic_search():
+    """The automatic search wants 300 counts of contrast to call something a band; a person can
+    point at a fainter one, and the signal gate is off (they are the check)."""
+    bench = SimulatedStage1Bench(**dict(CORE_BENCH, band_peak_counts=220.0))
+    axis, triax_steps = frame_axis_nm(768.0), 98304
+    image = bench.image(5, axis, triax_steps, image_height=IMAGE_HEIGHT)
+    closed = bench.image(-150, axis, triax_steps, image_height=IMAGE_HEIGHT)
+    assert not analyse_edge_frame(image, axis, closed).band_found
+    selection = ManualSelection(113.0, 127.0, 0.25 * 0.0774)     # the band's row is about 120
+    manual = fit_manual_selection(image, axis, closed, selection)
+    assert manual.band_found
+    assert manual.edge.edge_nm == pytest.approx(
+        bench.true_edge_nm(5) + bench.axis_error_nm(triax_steps), abs=0.1)
+
+
+@pytest.mark.parametrize('selection, fragment', [
+    (ManualSelection(10.0, 10.2, 0.0), 'less than'),
+    (ManualSelection(-5.0, 10.0, 0.0), 'off the image'),
+    (ManualSelection(10.0, 500.0, 0.0), 'off the image'),
+    (ManualSelection(10.0, 20.0, 0.0, first_column=5), 'both ends'),
+    (ManualSelection(10.0, 20.0, 0.0, first_column=500, last_column=100), 'not inside'),
+    (ManualSelection(10.0, 20.0, 0.0, first_column=0, last_column=5000), 'not inside')])
+def test_a_selection_that_does_not_fit_the_image_is_refused_with_a_reason(selection, fragment):
+    image = np.zeros((IMAGE_HEIGHT, 1024))
+    with pytest.raises(ManualSelectionError, match=fragment):
+        fit_manual_selection(image, frame_axis_nm(790.0), None, selection)
+
+
+def test_selections_survive_a_dictionary_round_trip():
+    selection = ManualSelection(10.0, 20.0, 0.02, 300, 500, reasons=('edge width 2.5 nm',))
+    assert ManualSelection.from_dictionary(json.loads(json.dumps(
+        selection.to_dictionary()))) == selection
+
+
+def stub_frame(name, edge_nm=None, width_nm=0.8, band_found=True, failure=''):
+    """A FrameAnalysis with a made-up result, for the review triggers."""
+    frame_name = frame_names.parse_frame_name(name)
+    record = FrameRecord(frame_name=frame_name, index=0, motor_counts={}, triax_steps=None,
+                         slit_width_um=None, acquired_at='', run_log_path='',
+                         frame_path=f'/frames/{name}_000000.npz')
+    edge = None if edge_nm is None else EdgeFit(
+        edge_nm=edge_nm, edge_pixel=0.0, edge_uncertainty_nm=0.01, width_nm=width_nm,
+        plateau=1.0, residual_fraction=0.01, window_reaches_chip_end=False, fit_window=(0, 10),
+        parameters=())
+    return FrameAnalysis(record=record, result=FrameEdgeResult(
+        band_found=band_found, edge=edge, edge_failure=failure))
+
+
+def stub_walk(changes_by_offset=None):
+    """Seven walk frames at 800 nm on the line edge = 805.7 - 0.45 * offset, with changes
+    ({offset: keyword arguments of stub_frame})."""
+    frames = []
+    for offset in (-30, -20, -10, 0, 10, 20, 30):
+        arguments = dict(edge_nm=805.7 - 0.45 * offset)
+        arguments.update((changes_by_offset or {}).get(offset, {}))
+        frames.append(stub_frame(frame_names.edge_walk_name(800, offset), **arguments))
+    return frames
+
+
+def reasons_by_offset(flagged):
+    return {entry.frame.record.frame_name.g1_offset_steps: entry.reasons for entry in flagged}
+
+
+def test_clean_frames_are_not_flagged_and_every_trigger_names_its_reason():
+    frames = stub_walk({-30: dict(edge_nm=None, failure='too little light'),
+                        -20: dict(band_found=False, edge_nm=None),
+                        -10: dict(width_nm=2.6),
+                        0: dict(width_nm=0.1),
+                        10: dict(edge_nm=805.7 - 4.5 + 0.8)})
+    flagged = reasons_by_offset(frames_needing_review(frames))
+    assert set(flagged) == {-30, -20, -10, 0, 10}, "20 and 30 are clean"
+    assert 'too little light' in flagged[-30][0]
+    assert flagged[-20] == ('no band found',)
+    assert 'above 2 nm' in flagged[-10][0]
+    assert 'below 0.3 nm' in flagged[0][0]
+    assert '+0.80 nm from where its neighbours put it' in flagged[10][0]
+
+
+def test_an_edge_just_inside_every_limit_is_not_flagged_and_a_frame_can_be_asked_for():
+    frames = stub_walk({0: dict(width_nm=1.99, edge_nm=805.7 + 0.45), 10: dict(width_nm=0.31)})
+    assert frames_needing_review(frames) == []
+    asked = frames_needing_review(frames, requested_names=['s1edge_t800_g1p010',
+                                                          's1edge_t800_g1m010_000000'])
+    assert reasons_by_offset(asked) == {10: ('asked for by name',), -10: ('asked for by name',)}
+
+
+def test_the_review_limits_are_settings():
+    frames = stub_walk({0: dict(width_nm=1.2)})
+    assert frames_needing_review(frames) == []
+    assert len(frames_needing_review(frames, ReviewSettings(maximum_width_nm=1.0))) == 1
+
+
+def test_two_bad_edges_among_seven_are_flagged_and_the_good_ones_are_not():
+    """The robust line through the rest still says where each good frame belongs."""
+    frames = stub_walk({-30: dict(edge_nm=805.7 + 13.5 + 1.0),
+                        30: dict(edge_nm=805.7 - 13.5 - 1.0)})
+    assert set(reasons_by_offset(frames_needing_review(frames))) == {-30, 30}
+
+
+def test_one_bad_edge_among_the_five_of_a_walk_does_not_flag_its_good_neighbours():
+    for bad_offset in (-20, 0, 20):
+        frames = [frame for frame in stub_walk({bad_offset: dict(edge_nm=805.7 + 2.0 -
+                                                                   0.45 * bad_offset)})
+                  if abs(frame.record.frame_name.g1_offset_steps) != 30]
+        assert len(frames) == 5
+        assert set(reasons_by_offset(frames_needing_review(frames))) == {bad_offset}
+
+
+def test_a_session_with_a_lobe_frame_flags_that_frame_and_no_clean_one(workspace):
+    bench, logs, damaged_key, truth = session_with_a_lobe_frame(workspace)
+    first_pass = analyse(workspace, logs)
+    flagged = frames_needing_review(first_pass.frames)
+    assert [entry.frame.record.file_key for entry in flagged] == [damaged_key]
+    assert abs(frame_of(first_pass, damaged_key).edge.edge_nm - truth) > 1.0
+
+
+def test_manual_rows_repair_the_calibration_a_lobe_frame_spoiled(workspace):
+    bench, logs, damaged_key, truth = session_with_a_lobe_frame(workspace)
+    first_pass = analyse(workspace, logs)
+    selections = review_session(first_pass, core_rows_reviewer())
+    assert list(selections) == [damaged_key]
+    assert selections[damaged_key].reasons and 'width' in selections[damaged_key].reasons[0]
+
+    repaired = analyse_session(read_session(logs, workspace['data']), load_master(),
+                               manual_selections=selections)
+    frame = frame_of(repaired, damaged_key)
+    assert frame.edge.edge_nm == pytest.approx(truth, abs=0.05)
+    assert frame.automatic_result.edge.edge_nm == frame_of(first_pass, damaged_key).edge.edge_nm
+    assert repaired.calibration.residual_rms < first_pass.calibration.residual_rms / 3
+    assert verdicts(run_edge_checks(repaired))['manual fits'] == WARN
+    assert 'manual fits' not in verdicts(run_edge_checks(first_pass))
+    others = [other for other in repaired.frames if other is not frame]
+    assert all(other.manual_selection is None for other in others)
+
+
+def test_a_selection_naming_no_edge_frame_is_refused(workspace):
+    bench = SimulatedStage1Bench(**CORE_BENCH)
+    logs = play_session(workspace, bench, centres=(800,), with_steps=False,
+                        with_repeatability=False)
+    with pytest.raises(ManualSelectionError, match='no edge frame to fit by hand'):
+        analyse_session(read_session(logs, workspace['data']), load_master(),
+                        manual_selections={'s1edge_t800_g1p150_000000': ManualSelection(
+                            100.0, 110.0, 0.0)})
+
+
+def test_the_reviewer_cannot_choose_a_frame_it_was_not_offered(workspace):
+    bench = SimulatedStage1Bench(**CORE_BENCH)
+    logs = play_session(workspace, bench, centres=(800,), with_steps=False,
+                        with_repeatability=False)
+    first_pass = analyse(workspace, logs)
+    with pytest.raises(ManualSelectionError, match='not offered'):
+        review_session(first_pass, lambda items: {'nothing_000000': ManualSelection(
+            100.0, 110.0, 0.0)})
+
+
+def manual_command(workspace, logs, extra=(), reviewer=None, no_plots=True):
+    master_copy = os.path.join(workspace['calibration'], 'master.json')
+    if not os.path.exists(master_copy):
+        shutil.copy(MASTER_PATH, master_copy)
+    arguments = ['manual'] + logs + [
+        '--data-directory', workspace['data'], '--master', master_copy,
+        '--report-directory', workspace['reports'],
+        '--backup-directory', os.path.join(workspace['calibration'], 'backup')] + list(extra)
+    return filter_calibration_main(arguments + (['--no-plots'] if no_plots else []),
+                                   reviewer=reviewer)
+
+
+def newest_report(workspace):
+    return os.path.join(workspace['reports'], sorted(os.listdir(workspace['reports']))[-1])
+
+
+def read_results(report_directory):
+    with open(os.path.join(report_directory, 'results.json')) as results_file:
+        return json.load(results_file)
+
+
+def test_manual_command_end_to_end_then_replays_exactly_and_refuses_changed_frames(workspace):
+    """The whole workflow without a window: the scripted reviewer stands in for the person, the
+    report says what was done by hand, and the saved choices replay to the same calibration."""
+    bench, logs, damaged_key, truth = session_with_a_lobe_frame(workspace)
+
+    assert manual_command(workspace, logs, reviewer=core_rows_reviewer(), no_plots=False) == 0
+    report = newest_report(workspace)
+    assert {'manual_selections.json', 'report.txt', 'results.json', 'edge_fits.png'} <= \
+        set(os.listdir(report))
+    results = read_results(report)
+    rows = {f"{row['name']}_{row['index']:06d}": row for row in results['frames']}
+    assert [key for key, row in rows.items() if row['fit'] == 'by hand'] == [damaged_key]
+    assert abs(rows[damaged_key]['edge_nm'] - truth) < 0.05
+    assert abs(rows[damaged_key]['automatic_edge_nm'] - truth) > 1.0
+    assert {check['name']: check['verdict'] for check in results['gate_checks']}[
+        'manual fits'] == WARN
+    with open(os.path.join(report, 'report.txt')) as report_file:
+        assert '[by hand]' in report_file.read()
+    with open(os.path.join(report, 'manual_selections.json')) as selections_file:
+        saved = json.load(selections_file)
+    assert list(saved['selections']) == [damaged_key]
+    assert len(saved['selections'][damaged_key]['frame_sha256']) == 64
+
+    replay_directory = os.path.join(workspace['reports'], 'replay')
+    os.makedirs(replay_directory)
+    saved_path = os.path.join(report, 'manual_selections.json')
+    replay_arguments = ['manual'] + logs + [
+        '--overrides', saved_path, '--data-directory', workspace['data'], '--master',
+        os.path.join(workspace['calibration'], 'master.json'), '--report-directory',
+        replay_directory, '--no-plots']
+    assert filter_calibration_main(replay_arguments) == 0
+    replayed = read_results(os.path.join(replay_directory, os.listdir(replay_directory)[0]))
+    assert replayed['calibration_fit']['coefficients'] == \
+        results['calibration_fit']['coefficients'], "the same choices give the same fit"
+
+    with np.load(rows[damaged_key]['frame_path'], allow_pickle=False) as stored:
+        arrays = {name: stored[name] for name in stored.files}
+    arrays['image'] = arrays['image'] + 1.0
+    np.savez(rows[damaged_key]['frame_path'], **arrays)
+    assert filter_calibration_main(replay_arguments) == 2
+
+
+def test_cancelling_the_review_writes_nothing(workspace):
+    bench = SimulatedStage1Bench(**CORE_BENCH)
+    logs = play_session(workspace, bench, centres=(800,), with_steps=False,
+                        with_repeatability=False)
+
+    def closes_the_window(items):
+        raise ReviewCancelled('closed')
+
+    assert manual_command(workspace, logs, reviewer=closes_the_window) == 1
+    assert os.listdir(workspace['reports']) == []
+
+
+def test_manual_command_with_nothing_chosen_gives_the_fit_commands_result(workspace):
+    bench = SimulatedStage1Bench(**CORE_BENCH)
+    logs = play_session(workspace, bench, with_steps=False, with_repeatability=False)
+    assert manual_command(workspace, logs, reviewer=lambda items: {}) == 0
+    manual_results = read_results(newest_report(workspace))
+    assert 'manual fits' not in {check['name'] for check in manual_results['gate_checks']}
+    assert filter_calibration_main(
+        ['fit'] + logs + ['--data-directory', workspace['data'], '--master',
+                          os.path.join(workspace['calibration'], 'master.json'),
+                          '--report-directory', workspace['reports'], '--no-plots']) == 0
+    fit_results = read_results(newest_report(workspace))
+    assert fit_results['calibration_fit']['coefficients'] == \
+        manual_results['calibration_fit']['coefficients']
+    assert [row['edge_nm'] for row in fit_results['frames']] == \
+        [row['edge_nm'] for row in manual_results['frames']]
+
+
+# ---- the window's views, driven on an Agg canvas without a window
+
+def review_items_of(workspace):
+    bench, logs, damaged_key, truth = session_with_a_lobe_frame(workspace)
+    first_pass = analyse(workspace, logs)
+    flagged = frames_needing_review(first_pass.frames)
+    items = build_review_items(first_pass, flagged)
+    return items, damaged_key, truth
+
+
+def agg_figure(width=14, height=9):
+    figure = Figure(figsize=(width, height))
+    FigureCanvasAgg(figure)
+    return figure
+
+
+def test_frame_view_refits_as_rows_and_columns_change_and_accepts_only_an_edge(workspace):
+    items, damaged_key, truth = review_items_of(workspace)
+    item = next(item for item in items if item.name == damaged_key)
+    finished = []
+    view = FrameReviewView(agg_figure(), item, '1 of 1', finished.append)
+    view.figure.canvas.draw()
+    assert abs(item.frame.result.edge.edge_nm - truth) > 1.0, "the automatic fit is wrong"
+    assert item.reasons and 'edge width' in view.describe()
+
+    centre = float(np.mean(item.start_rows))
+    view.set_rows(centre + 3, centre - 3)               # either order
+    assert (view.first_row, view.last_row) == (centre - 3, centre + 3)
+    assert view.result.edge.edge_nm == pytest.approx(truth, abs=0.05)
+
+    first_column, last_column = columns_for_wavelengths(view.wavelength_nm, truth - 4, truth + 8)
+    view.set_columns_nm(truth + 8, truth - 4)
+    assert (view.first_column, view.last_column) == (first_column, last_column)
+    assert view.result.edge.fit_window == (first_column, last_column + 1)
+    assert view.result.edge.edge_nm == pytest.approx(truth, abs=0.05)
+
+    view.set_columns_nm(truth + 20, truth + 21)         # no edge up there
+    assert view.result.edge is None
+    view.accept()
+    assert finished == [] and view.outcome is None, "nothing to accept without an edge"
+    assert 'Nothing to accept' in view.info_text.get_text()
+
+    view.clear_columns()
+    assert view.first_column is None and view.result.edge is not None
+    view.set_rows(centre - 400, centre)                 # off the image
+    assert view.result is None and 'off the image' in view.problem
+    assert 'NOT USABLE' in view.describe()
+    view.reset_rows()
+    assert view.first_row == item.start_rows[0]
+    view.set_rows(centre - 3, centre + 3)
+    view.accept()
+    assert finished == [ACCEPTED]
+    selection = view.current_selection()
+    assert selection.reasons == item.reasons and selection.first_column is None
+    assert selection.rows_per_column == pytest.approx(item.rows_per_column)
+
+
+def test_frame_view_typed_rows_and_wavelengths_do_what_dragging_does(workspace):
+    items, damaged_key, truth = review_items_of(workspace)
+    item = next(item for item in items if item.name == damaged_key)
+    view = FrameReviewView(agg_figure(), item, '1 of 1', lambda outcome: None)
+    centre = float(np.mean(item.start_rows))
+    first_typed, last_typed = round(centre - 3, 1), round(centre + 3, 1)
+    view.row_boxes[0].set_val(f'{first_typed:.1f}')
+    view.row_boxes[1].set_val(f'{last_typed:.1f}')
+    assert (view.first_row, view.last_row) == (first_typed, last_typed)
+    assert view.result.edge.edge_nm == pytest.approx(truth, abs=0.05)
+    view.column_boxes[0].set_val(f'{truth - 4:.2f}')
+    view.column_boxes[1].set_val(f'{truth + 8:.2f}')
+    assert view.first_column is not None
+    view.column_boxes[0].set_val('')
+    view.column_boxes[1].set_val('')
+    assert view.first_column is None
+
+
+def test_frame_view_keep_and_stop_report_their_outcome(workspace):
+    items, damaged_key, _ = review_items_of(workspace)
+    item = next(item for item in items if item.name == damaged_key)
+    outcomes = []
+    FrameReviewView(agg_figure(), item, '1 of 2', outcomes.append).keep_automatic()
+    FrameReviewView(agg_figure(), item, '2 of 2', outcomes.append).stop()
+    assert outcomes == ['kept automatic', 'stopped']
+
+
+def test_overview_marks_flagged_frames_pages_and_toggles_on_click(workspace):
+    items, damaged_key, _ = review_items_of(workspace)
+    state = OverviewState(items, panels_per_page=6)
+    assert state.marked == {damaged_key}
+    assert state.page_count == -(-len(items) // 6) and state.page == 0
+    finished = []
+    view = OverviewView(agg_figure(15, 9), state, lambda: finished.append(True))
+    view.figure.canvas.draw()
+    panel_axes = list(view.axes_items)
+    assert len(panel_axes) == min(6, len(items))
+    unmarked = next(axes for axes in panel_axes if view.axes_items[axes].name != damaged_key)
+    unmarked_name = view.axes_items[unmarked].name
+    view._clicked(SimpleNamespace(inaxes=unmarked))
+    assert unmarked_name in state.marked
+    unmarked = next(axes for axes in view.axes_items if view.axes_items[axes].name == unmarked_name)
+    view._clicked(SimpleNamespace(inaxes=unmarked))
+    assert unmarked_name not in state.marked
+    view._clicked(SimpleNamespace(inaxes=None))         # a click outside the panels
+    state.turn_page(+1)
+    assert state.page == 1
+    state.turn_page(-5)
+    assert state.page == 0
+    assert [item.name for item in state.marked_items()] == [damaged_key]
+    view.start()
+    assert state.started and finished == [True]

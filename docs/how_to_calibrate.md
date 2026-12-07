@@ -31,8 +31,9 @@ The wavelength axis and the stage 1 edge follow the same pattern, and the ones s
 will follow it too:
 
 1. **Record.** Commands or run files take the data, and every frame and motor position is
-   saved along with the conditions it was taken in: run logs in `data/runfile_logs/`, line
-   walks in `data/calibration_line_walks/`.
+   saved along with the conditions it was taken in: run logs in `data/runfile_logs/` with each
+   run's frames in the folder `data/runfile_logs/<log name>/` beside it, line walks in
+   `data/calibration_line_walks/`.
 2. **Fit offline, from the saved files.** The fit command reads only those files, so anyone can
    re-run it, on any computer, and get the same answer.
 3. **Gates.** Every fit runs a list of checks and prints PASS, WARN (usable, but look) or FAIL.

@@ -9,11 +9,19 @@ the analysis reads
 - 'filename <name>' then 'acquire': one frame of that name.
 The frame's kind and nominal position come from its name (frame_names.py).
 
-Frames are found under the data directory by name, wherever they sit: on the lab PC each name
-has its own folder (data/<name>/<name>_000000.npz); a copied session may group them further.
-Each acquire of a name takes the next index, so the k-th acquire of a name in these logs (in
-time order) is <name>_00000k. If a folder holds more indices than these logs acquired, older
-frames of the same name are present: the newest indices are taken and FramesFound says so.
+Where a log's frames are:
+- a log whose header names a data folder (`# data folder: <log name>`, written by `runfile`,
+  wavelength_calibration/run_frames.py) has them in that folder only, found beside the log or in
+  the data directory. Nothing else is searched, so no other run's frame of the same name can be
+  taken. A named folder that cannot be found is reported (FramesFound.missing_run_folders) and
+  its frames count as missing.
+- a log without that line (an older session) has them under the whole data directory by name,
+  wherever they sit (data/<name>/<name>_000000.npz, or grouped further in a copied session), the
+  folders of runs excepted.
+Each acquire of a name takes the next index, so the k-th acquire of a name in a folder, across the
+logs read (in time order), is <name>_00000k. If a folder holds more indices than these logs
+acquired, older frames of the same name are present: the newest indices are taken and
+FramesFound says so.
 """
 
 import ast
@@ -23,6 +31,8 @@ import os
 from dataclasses import dataclass, field
 
 import numpy as np
+
+from wavelength_calibration.run_frames import find_run_frames_directory, is_inside_run_folder
 
 from .frame_names import parse_frame_name
 
@@ -44,6 +54,12 @@ class FrameRecord:
         return self.frame_name.name
 
     @property
+    def file_key(self):
+        """The frame file's name without .npz (unique even when a name was acquired twice), or
+        None if the file was not found. How a manual choice names its frame."""
+        return os.path.basename(self.frame_path)[:-len('.npz')] if self.frame_path else None
+
+    @property
     def g1_count(self):
         return self.motor_counts.get('g1')
 
@@ -59,6 +75,7 @@ class FramesFound:
     missing_frames: list = field(default_factory=list)      # acquired, but no file
     older_frames_present: list = field(default_factory=list)  # names with extra indices on disk
     unrecognised_names: list = field(default_factory=list)  # acquired, but not a stage 1 name
+    missing_run_folders: list = field(default_factory=list)  # named by a log, but not found
     run_log_paths: list = field(default_factory=list)
 
 
@@ -90,10 +107,13 @@ def _parse_motor_counts(text):
     return counts if isinstance(counts, dict) else {}
 
 
-def _frame_files_by_name(data_directory):
-    """{frame name: sorted list of its .npz paths} for every frame under the data directory."""
+def _frame_files_by_name(search_directory, skip_run_folders=False):
+    """{frame name: sorted list of its .npz paths} for every frame under the directory.
+    skip_run_folders: leave out the frames in a run's own folder (run_frames.py)."""
     files = {}
-    for path in glob.glob(os.path.join(data_directory, '**', '*.npz'), recursive=True):
+    for path in glob.glob(os.path.join(search_directory, '**', '*.npz'), recursive=True):
+        if skip_run_folders and is_inside_run_folder(path, search_directory):
+            continue
         stem = os.path.basename(path)[:-4]
         name, separator, index_text = stem.rpartition('_')
         if separator and index_text.isdigit():
@@ -101,11 +121,24 @@ def _frame_files_by_name(data_directory):
     return {name: sorted(paths) for name, paths in files.items()}
 
 
+def _frame_search_directory(run_log_path, data_directory, found):
+    """(directory its frames are searched in, whether the folders of runs are skipped there) for
+    a run log: the run folder its header names, else the whole data directory."""
+    located = find_run_frames_directory(run_log_path, data_directory)
+    if located is None:
+        return data_directory, True
+    directory, exists = located
+    if not exists and directory not in found.missing_run_folders:
+        found.missing_run_folders.append(directory)
+    return directory, False
+
+
 def read_session(run_log_paths, data_directory):
     """FramesFound for these run logs (any order: they are read in time order)."""
     found = FramesFound(run_log_paths=list(run_log_paths))
     acquisitions = []
     for path in run_log_paths:
+        search_directory, skips_run_folders = _frame_search_directory(path, data_directory, found)
         motor_counts, triax_steps, slit_width_um, pending_name = {}, None, None, None
         for time, command, result in read_run_log(path):
             if command == 'allmotors':
@@ -119,27 +152,38 @@ def read_session(run_log_paths, data_directory):
                 pending_name = command.split(maxsplit=1)[1].strip()
             elif command == 'acquire' and pending_name is not None:
                 acquisitions.append((time, pending_name, dict(motor_counts), triax_steps,
-                                     slit_width_um, path))
+                                     slit_width_um, path, search_directory, skips_run_folders))
     acquisitions.sort(key=lambda acquisition: acquisition[0])
 
-    files = _frame_files_by_name(data_directory)
+    files_by_directory = {}
+    for acquisition in acquisitions:
+        search_directory, skips_run_folders = acquisition[6], acquisition[7]
+        if search_directory in files_by_directory:
+            continue
+        files_by_directory[search_directory] = \
+            _frame_files_by_name(search_directory, skips_run_folders) \
+            if os.path.isdir(search_directory) else {}
     acquires_per_name = {}
     for acquisition in acquisitions:
-        acquires_per_name[acquisition[1]] = acquires_per_name.get(acquisition[1], 0) + 1
-    for name, count in acquires_per_name.items():
-        if len(files.get(name, [])) > count:
+        key = (acquisition[6], acquisition[1])
+        acquires_per_name[key] = acquires_per_name.get(key, 0) + 1
+    for (search_directory, name), count in acquires_per_name.items():
+        has_older_frames = len(files_by_directory[search_directory].get(name, [])) > count
+        if has_older_frames and name not in found.older_frames_present:
             found.older_frames_present.append(name)
 
     seen_per_name = {}
-    for time, name, motor_counts, triax_steps, slit_width_um, path in acquisitions:
+    for (time, name, motor_counts, triax_steps, slit_width_um, path, search_directory,
+         _skips_run_folders) in acquisitions:
         frame_name = parse_frame_name(name)
         if frame_name is None:
             found.unrecognised_names.append(name)
             continue
-        occurrence = seen_per_name.get(name, 0)
-        seen_per_name[name] = occurrence + 1
-        name_files = files.get(name, [])
-        first_index = max(len(name_files) - acquires_per_name[name], 0)
+        key = (search_directory, name)
+        occurrence = seen_per_name.get(key, 0)
+        seen_per_name[key] = occurrence + 1
+        name_files = files_by_directory[search_directory].get(name, [])
+        first_index = max(len(name_files) - acquires_per_name[key], 0)
         file_position = first_index + occurrence
         frame_path = name_files[file_position] if file_position < len(name_files) else None
         if frame_path is None:
@@ -157,6 +201,7 @@ class Frame:
     image: np.ndarray               # (rows, columns), counts
     wavelength_nm: np.ndarray       # per column, the axis saved with the frame
     metadata: dict
+    path: str = None                # the file it was loaded from
 
 
 def load_frame(path):
@@ -164,4 +209,4 @@ def load_frame(path):
         metadata = json.loads(str(stored['metadata'])) if 'metadata' in stored.files else {}
         return Frame(image=stored['image'].astype(float),
                      wavelength_nm=np.asarray(stored['wavelength'], dtype=float),
-                     metadata=metadata)
+                     metadata=metadata, path=path)

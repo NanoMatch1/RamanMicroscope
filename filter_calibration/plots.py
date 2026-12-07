@@ -163,8 +163,38 @@ def plot_g1_calibration(session_analysis, path):
     return True
 
 
-def plot_edge_fits(session_analysis, path):
+def draw_edge_fit_panel(axes, frame, title):
+    """One frame's band signal with its fitted edge on `axes` (the panel of edge_fits.png and of
+    the manual review's overview): signal / plateau in blue, the fitted model in black, the edge
+    in red. A frame fitted by hand says so in its title."""
     from .edge_fit import edge_model
+    axes.axis('on')
+    axes.set_title(title + (' (by hand)' if frame.manual_selection is not None else ''),
+                   fontsize=8)
+    axes.tick_params(labelsize=6)
+    result = frame.result
+    if result is None or result.signal is None:
+        axes.text(0.5, 0.5, 'no band', ha='center', transform=axes.transAxes, fontsize=8)
+        return
+    if frame.edge is None:
+        axes.plot(result.wavelength_nm, result.signal, color='#999999', linewidth=0.6)
+        axes.text(0.5, 0.5, 'no edge fitted', ha='center', transform=axes.transAxes, fontsize=8)
+        axes.text(0.02, 0.02, result.edge_failure, transform=axes.transAxes, fontsize=5,
+                  wrap=True, va='bottom')
+        return
+    first, last = frame.edge.fit_window
+    pixels = np.arange(first, last, dtype=float)
+    scale = frame.edge.plateau
+    axes.plot(result.wavelength_nm[first:last], result.signal[first:last] / scale,
+              color=RUN_COLOURS['edge walk'], linewidth=0.8)
+    axes.plot(result.wavelength_nm[first:last],
+              edge_model(pixels, *frame.edge.parameters) / scale, color='black', linewidth=0.8)
+    axes.axvline(frame.edge.edge_nm, color='#d62728', linewidth=1.0, zorder=3)
+    axes.text(0.02, 0.92, f'{frame.edge.edge_nm:.2f} nm\nw {frame.edge.width_nm:.2f}',
+              transform=axes.transAxes, fontsize=6, va='top')
+
+
+def plot_edge_fits(session_analysis, path):
     walk = [frame for frame in session_analysis.frames_of_kind(EDGE_WALK)
             if not frame.record.frame_name.is_edge_free and frame.result is not None]
     if not walk:
@@ -178,33 +208,9 @@ def plot_edge_fits(session_analysis, path):
     for frame in walk:
         row = centres.index(frame.record.frame_name.centre_nm)
         column = offsets.index(frame.record.frame_name.g1_offset_steps)
-        axes = grid[row, column]
-        axes.axis('on')
-        axes.set_title(f'{frame.record.frame_name.centre_nm} nm, g1 '
-                       f'{frame.record.frame_name.g1_offset_steps:+d}', fontsize=8)
-        axes.tick_params(labelsize=6)
-        result = frame.result
-        if result.signal is None:
-            axes.text(0.5, 0.5, 'no band', ha='center', transform=axes.transAxes, fontsize=8)
-            continue
-        if frame.edge is None:
-            axes.plot(result.wavelength_nm, result.signal, color='#999999', linewidth=0.6)
-            axes.text(0.5, 0.5, 'no edge fitted', ha='center', transform=axes.transAxes,
-                      fontsize=8)
-            axes.text(0.02, 0.02, result.edge_failure, transform=axes.transAxes, fontsize=5,
-                      wrap=True, va='bottom')
-            continue
-        first, last = frame.edge.fit_window
-        pixels = np.arange(first, last, dtype=float)
-        scale = frame.edge.plateau
-        axes.plot(result.wavelength_nm[first:last], result.signal[first:last] / scale,
-                  color=RUN_COLOURS['edge walk'], linewidth=0.8)
-        axes.plot(result.wavelength_nm[first:last],
-                  edge_model(pixels, *frame.edge.parameters) / scale, color='black',
-                  linewidth=0.8)
-        axes.axvline(frame.edge.edge_nm, color='#d62728', linewidth=1.0, zorder=3)
-        axes.text(0.02, 0.92, f'{frame.edge.edge_nm:.2f} nm\nw {frame.edge.width_nm:.2f}',
-                  transform=axes.transAxes, fontsize=6, va='top')
+        draw_edge_fit_panel(grid[row, column], frame,
+                            f'{frame.record.frame_name.centre_nm} nm, g1 '
+                            f'{frame.record.frame_name.g1_offset_steps:+d}')
     figure.suptitle('Band signal / plateau (blue) and the fitted edge (black); red = edge',
                     fontsize=9)
     figure.tight_layout()

@@ -17,6 +17,11 @@ Every edge is read on the axis saved with its frame and corrected by the Ar-Hg a
 taken at the same TRIAX position, when the session has one (axis_reference.py).
 
 Frames are loaded through `frame_loader`, so tests can hand in frames without files.
+
+`manual_selections` ({frame file key: ManualSelection}, manual_review.py) replaces the automatic
+band search of those frames with rows chosen by hand. The automatic result of such a frame is
+kept (FrameAnalysis.automatic_result) beside the one the calibration uses, and everything after
+the frames (axis references, the g1 fit, the gates) is the same code either way.
 """
 
 import os
@@ -28,6 +33,7 @@ from .axis_reference import AxisReferenceSettings, measure_axis_reference
 from .edge_fit import EdgeFitSettings, analyse_edge_frame
 from .frame_names import (AXIS_REFERENCE, EDGE_WALK, G2_PINHOLE_SCAN, REFERENCE, REPEATABILITY,
                           SINGLE_STEP)
+from .manual_review import ManualSelectionError, fit_manual_selection
 from .run_files import g2_steps_per_g1_step
 from .session import load_frame
 
@@ -48,6 +54,9 @@ class FrameAnalysis:
     result: object = None               # edge_fit.FrameEdgeResult (None for axis/dark frames)
     axis_correction_nm: float = None    # from the axis reference at this TRIAX position
     exposure_s: float = None
+    closed_frame_path: str = None       # the closed frame subtracted from this one, if any
+    manual_selection: object = None     # manual_review.ManualSelection, if fitted by hand
+    automatic_result: object = None     # the automatic FrameEdgeResult of a hand-fitted frame
 
     @property
     def edge(self):
@@ -230,8 +239,11 @@ def _line_with_uncertainty(x_values, y_values):
         float(np.sqrt(np.mean(residuals ** 2)))
 
 
-def analyse_frames(found, settings, frame_loader):
-    """FrameAnalysis for every record with a file: edges, then the axis references."""
+def analyse_frames(found, settings, frame_loader, manual_selections=None):
+    """FrameAnalysis for every record with a file: the edges (by hand where a manual selection
+    names the frame's file, else automatically). Raises ManualSelectionError for a selection that
+    names a frame this session has no edge to fit in."""
+    manual_selections = dict(manual_selections or {})
     closed_frames = _closed_frames_by_centre(found.records, frame_loader)
     frames = []
     for record in found.records:
@@ -251,8 +263,22 @@ def analyse_frames(found, settings, frame_loader):
         use_closed = closed is not None and frame_name.kind != REFERENCE and \
             _exposure_seconds(closed) == analysis.exposure_s and \
             closed.image.shape == frame.image.shape
-        analysis.result = analyse_edge_frame(frame.image, frame.wavelength_nm,
-                                             closed.image if use_closed else None, settings.edge)
+        closed_image = closed.image if use_closed else None
+        analysis.closed_frame_path = closed.path if use_closed else None
+        analysis.result = analyse_edge_frame(frame.image, frame.wavelength_nm, closed_image,
+                                             settings.edge)
+        selection = manual_selections.pop(record.file_key, None)
+        if selection is not None:
+            analysis.automatic_result = analysis.result
+            analysis.manual_selection = selection
+            try:
+                analysis.result = fit_manual_selection(frame.image, frame.wavelength_nm,
+                                                       closed_image, selection, settings.edge)
+            except ManualSelectionError as error:
+                raise ManualSelectionError(f'{record.file_key}: {error}') from error
+    if manual_selections:
+        raise ManualSelectionError(
+            'no edge frame to fit by hand for: ' + ', '.join(sorted(manual_selections)))
     return frames
 
 
@@ -431,13 +457,15 @@ def propose_calibration(session_analysis, inverse_fit):
 
 
 def analyse_session(frames_found, master_calibration, settings=AnalysisSettings(),
-                    frame_loader=load_frame):
-    """SessionAnalysis of a session read by session.read_session."""
+                    frame_loader=load_frame, manual_selections=None):
+    """SessionAnalysis of a session read by session.read_session. manual_selections:
+    {frame file key: manual_review.ManualSelection}, the frames to fit by hand."""
     session_analysis = SessionAnalysis(
         settings=settings, frames_found=frames_found,
         master={key: master_calibration[key] for key in ('manual_g1', 'manual_g2')
                 if key in master_calibration})
-    session_analysis.frames = analyse_frames(frames_found, settings, frame_loader)
+    session_analysis.frames = analyse_frames(frames_found, settings, frame_loader,
+                                             manual_selections)
     session_analysis.axis_references = measure_axis_references(session_analysis.frames, settings,
                                                                frame_loader)
     apply_axis_corrections(session_analysis.frames, session_analysis.axis_references)
