@@ -12,6 +12,18 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Run files: no TRIAX aim offset; a gate for frames without an axis reference (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`.
+
+- **`plan` writes `st` with no offset of its own** (`TRIAX_AIM_OFFSET_NM` removed): the 0.1 nm
+  added on 2026-12-04 matched one hand-edited walk file, and would be wrong after any later axis
+  calibration. Run every file of a session from one `plan` (or `plan --triax-positions-from`).
+- **New gate check `frames without an axis reference`** (WARN): edge frames left uncorrected
+  because no axis reference sits at their TRIAX position. On 2026-12-04 it names the 92 single-step
+  and 32 repeatability frames at TRIAX 102672 (the axis reference is at 102683), which were read
+  on the uncorrected axis (-0.19 nm at 800 nm not applied).
+
 ## Manual edge review merged; two guards on hand fits (2026-12-07)
 
 Branch `feature/calibration-repeat-and-docs`, with `feature/manual-edge-review` merged into it.

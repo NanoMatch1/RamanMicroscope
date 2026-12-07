@@ -20,7 +20,7 @@ import numpy as np
 
 from wavelength_calibration.calibration_checks import FAIL, PASS, WARN, CheckResult
 
-from .frame_names import EDGE_WALK
+from .frame_names import EDGE_WALK, REPEATABILITY, SINGLE_STEP
 
 EDGE_CHECK_REGISTRY = []
 
@@ -210,6 +210,55 @@ def check_axis_references(session_analysis, limits):
                      '50 um, and pass its log too',
                      'uncorrected, each centre can be off by about 0.1-0.2 nm, more if the '
                      'TRIAX zero moved'])
+
+
+EDGE_FRAME_KINDS_TO_CORRECT = (EDGE_WALK, SINGLE_STEP, REPEATABILITY)
+
+
+def frames_without_an_axis_reference(session_analysis):
+    """{(kind, centre nm, TRIAX steps): frame count} of the edge frames (walk, single steps,
+    repeatability) left uncorrected while the session has axis references: their TRIAX position
+    matched none of them (analysis.apply_axis_corrections)."""
+    usable = [reference for reference in session_analysis.axis_references.values()
+              if reference.correction_nm is not None]
+    if not usable:
+        return {}
+    uncorrected = {}
+    for frame in session_analysis.frames:
+        name = frame.record.frame_name
+        if frame.edge is None or name.kind not in EDGE_FRAME_KINDS_TO_CORRECT or \
+                frame.axis_correction_nm is not None:
+            continue
+        key = (name.kind, name.centre_nm, frame.record.triax_steps)
+        uncorrected[key] = uncorrected.get(key, 0) + 1
+    return uncorrected
+
+
+@edge_calibration_check('frames without an axis reference')
+def check_frames_without_an_axis_reference(session_analysis, limits):
+    """An edge frame at a TRIAX position no axis reference matched is read on the uncorrected
+    axis: off by that position's correction (0.1-0.35 nm so far). It happens when the run files of
+    a session came from different `plan` runs, so their 'st' values differ."""
+    uncorrected = frames_without_an_axis_reference(session_analysis)
+    if not uncorrected:
+        return None
+    reference_steps = sorted(reference.triax_steps
+                             for reference in session_analysis.axis_references.values()
+                             if reference.correction_nm is not None and
+                             reference.triax_steps is not None)
+    details = [f'{kind} at {centre} nm, TRIAX {steps}: {count} frames'
+               for (kind, centre, steps), count in sorted(
+                   uncorrected.items(), key=lambda item: (item[0][1], item[0][0]))]
+    details.append(f'axis references at TRIAX {reference_steps}')
+    return CheckResult(
+        'frames without an axis reference', WARN,
+        f'{sum(uncorrected.values())} edge frames are not axis-corrected: their TRIAX position '
+        'has no axis reference', details,
+        likely_causes=["the run files came from different 'plan' runs, so their 'st' values "
+                       'differ (0.1 nm is about 11 TRIAX steps)'],
+        what_to_try=['write every run file of a session with one plan (or plan '
+                     '--triax-positions-from the walk) and take the axis references with it',
+                     'take an axis reference at the uncorrected TRIAX positions'])
 
 
 @edge_calibration_check('slit width')

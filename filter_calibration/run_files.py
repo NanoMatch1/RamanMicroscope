@@ -64,11 +64,10 @@ the config and the master calibration) or CopiedTriaxPositions (the values of an
 walk, `plan --triax-positions-from`, so a walk whose positions were kept or edited by hand sets
 them for all the others).
 
-Every 'st' is TRIAX_AIM_OFFSET_NM (0.1 nm) above the value that puts the centre mid-chip. The
-sessions up to 2026-12-04 ran at 688.1 ... 928.1 nm, where the calibration then in use put them;
-the axis calibration of 2026-12-04 moved the computed values 0.1 nm lower (688.0058), and the offset
-keeps the TRIAX positions, and so the axis references and the repeatability, comparable with those
-sessions. 0.1 nm is 1.3 of 1024 pixels off the middle: no effect on where the edge falls.
+The 'st' value is computed from the calibration in use, with no offset of its own: run every file
+of a session from one `plan`, so they agree. The TRIAX positions of different sessions are not
+meant to match (each session's axis references correct its own). The `frames without an axis
+reference` gate check reports any edge frame whose TRIAX position no axis reference matched.
 
 Bench set-up, the reasoning, and the steps by hand around these files (reference frames, the
 laser-excited run): docs/stage1_edge_measurement.md. The analysis: `python -m filter_calibration
@@ -91,7 +90,6 @@ DEFAULT_TRIAX_CENTRES_NM = (720, 760, 800, 840, 880, 920, 960)
 DEFAULT_EDGE_OFFSETS_STEPS = (-20, -10, 0, 10, 20)
 EDGE_FREE_OFFSET_STEPS = 150        # about 67 nm of g1: well off the +/-40 nm chip window
 CHIP_CENTRE_PIXEL = 512             # PIXIS 1024 columns
-TRIAX_AIM_OFFSET_NM = 0.1           # every 'st' aims this far above the mid-chip value
 MICROSCOPE_CONFIG_PATH = os.path.join(REPOSITORY_DIRECTORY, 'microscope_config.json')
 MASTER_CALIBRATION_PATH = os.path.join(REPOSITORY_DIRECTORY, 'calibration',
                                        'master_calibration_microsteps_32.json')
@@ -147,11 +145,9 @@ class ChipPlacement:
     """Where 'st' puts a wavelength on the chip, to aim the TRIAX so another lands mid-chip."""
     target_pixel: float         # spectrometer_target_pixel: where 'st' puts the wavelength
     nm_per_pixel: float         # wavelength increases with pixel
-    aim_offset_nm: float = 0.0  # added to every 'st' wavelength (TRIAX_AIM_OFFSET_NM in use)
 
     def st_wavelength_for_chip_centre(self, centre_nm):
-        return centre_nm - (CHIP_CENTRE_PIXEL - self.target_pixel) * self.nm_per_pixel \
-            + self.aim_offset_nm
+        return centre_nm - (CHIP_CENTRE_PIXEL - self.target_pixel) * self.nm_per_pixel
 
 
 class CopiedTriaxPositions:
@@ -201,7 +197,7 @@ def chip_placement_from_files(config_path=MICROSCOPE_CONFIG_PATH,
         target_pixel = json.load(file).get('spectrometer_target_pixel', 100)
     with open(calibration_path) as file:
         nm_per_pixel = json.load(file)['wavelength_axis']['nm_per_pixel']
-    return ChipPlacement(float(target_pixel), float(nm_per_pixel), TRIAX_AIM_OFFSET_NM)
+    return ChipPlacement(float(target_pixel), float(nm_per_pixel))
 
 
 @dataclass(frozen=True)

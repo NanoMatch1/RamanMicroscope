@@ -652,13 +652,10 @@ def write_plan(directory, triax_positions_from=None):
         g2_half_range_steps=2, triax_positions_from=triax_positions_from)
 
 
-def test_the_aim_offset_is_added_to_every_st_wavelength():
-    """Known answer: centre - (512 - 100) * 0.08 + 0.1; the master-calibration placement carries it."""
-    placement = run_files.ChipPlacement(target_pixel=100, nm_per_pixel=0.08, aim_offset_nm=0.1)
-    assert placement.st_wavelength_for_chip_centre(800) == pytest.approx(800 - 412 * 0.08 + 0.1)
-    assert run_files.ChipPlacement(100, 0.08).st_wavelength_for_chip_centre(800) == \
-        pytest.approx(800 - 412 * 0.08)
-    assert run_files.chip_placement_from_files().aim_offset_nm == run_files.TRIAX_AIM_OFFSET_NM == 0.1
+def test_st_puts_the_centre_mid_chip_with_no_offset_of_its_own():
+    """Known answer: centre - (512 - 100) * 0.08, nothing added."""
+    placement = run_files.ChipPlacement(target_pixel=100, nm_per_pixel=0.08)
+    assert placement.st_wavelength_for_chip_centre(800) == pytest.approx(800 - 412 * 0.08)
 
 
 def test_every_run_file_of_one_plan_aims_the_triax_at_a_centre_with_the_same_st(workspace):
@@ -1469,3 +1466,27 @@ def test_the_neighbours_prediction_is_shown_by_default_and_can_be_hidden(workspa
         choose=lambda candidate: candidate.name == damaged_key), hidden)
     assert any('nm from where its neighbours put it (limit' in reason
                for reason in selections[damaged_key].reasons)
+
+
+def test_edge_frames_at_a_triax_position_without_an_axis_reference_are_reported():
+    """Known answer, the 2026-12-04 case: the walk at TRIAX 102683 matches the axis reference,
+    the single steps at 102672 (an 'st' 0.1 nm lower, from another plan) match nothing; the
+    check names them. Without any axis reference the check stays silent (the 'axis references'
+    check reports that)."""
+    from filter_calibration.calibration_checks import check_frames_without_an_axis_reference
+    from filter_calibration.calibration_checks import EdgeCheckLimits
+    from filter_calibration.frame_names import EDGE_WALK, SINGLE_STEP, FrameName
+
+    def frame(kind, steps, correction):
+        return SimpleNamespace(edge=object(), axis_correction_nm=correction, record=SimpleNamespace(
+            triax_steps=steps, frame_name=FrameName(name='x', kind=kind, centre_nm=800)))
+
+    frames = [frame(EDGE_WALK, 102683, -0.187)] * 5 + [frame(SINGLE_STEP, 102672, None)] * 46
+    reference = SimpleNamespace(correction_nm=-0.187, triax_steps=102683)
+    with_reference = SimpleNamespace(frames=frames, axis_references={800: reference})
+    result = check_frames_without_an_axis_reference(with_reference, EdgeCheckLimits())
+    assert result.verdict == WARN and result.summary.startswith('46 edge frames')
+    assert result.details[0] == 'single_step at 800 nm, TRIAX 102672: 46 frames'
+    assert result.details[-1] == 'axis references at TRIAX [102683]'
+    without = SimpleNamespace(frames=frames, axis_references={})
+    assert check_frames_without_an_axis_reference(without, EdgeCheckLimits()) is None
