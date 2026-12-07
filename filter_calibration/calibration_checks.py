@@ -31,7 +31,8 @@ EDGE_CHECK_REGISTRY = []
 class EdgeCheckLimits:
     slope_range_nm_per_step: tuple = (-0.70, -0.25)   # measured -0.47 to -0.40 (720-920 nm)
     minimum_edges_per_centre: int = 3
-    fit_rms_pass_nm: float = 0.20                      # g1 drive floor 0.09-0.15 nm (RAM-F10s)
+    fit_rms_pass_nm: float = 0.20                      # g1 drive floor 0.09-0.15 nm (RAM-F10s);
+                                                       # None: no pass limit (stage 2, for now)
     fit_rms_warn_nm: float = 0.30                      # DECISIONS §5
     width_range_nm: tuple = (0.3, 1.5)                 # 0.70-0.94 nm
     axis_spread_warn_nm: float = 0.05                  # 0.022 nm in the 50 um frame
@@ -189,6 +190,13 @@ def check_fit_residual(session_analysis, limits):
         return CheckResult('calibration fit residual', FAIL, 'too few walk edges to fit')
     rms = fit.residual_rms
     worst = int(np.argmax(np.abs(fit.residuals)))
+    if limits.fit_rms_pass_nm is None:
+        summary = (f'{rms:.3f} nm rms over {len(fit.residuals)} frames (no pass limit for this '
+                   f'stage yet: its drive scatter is not measured; fail > '
+                   f'{limits.fit_rms_warn_nm}); worst {fit.labels[worst]} '
+                   f'{fit.residuals[worst]:+.3f} nm')
+        return CheckResult('calibration fit residual',
+                           PASS if rms <= limits.fit_rms_warn_nm else FAIL, summary)
     summary = (f'{rms:.3f} nm rms over {len(fit.residuals)} frames (pass <= '
                f'{limits.fit_rms_pass_nm}, fail > {limits.fit_rms_warn_nm}); worst '
                f'{fit.labels[worst]} {fit.residuals[worst]:+.3f} nm')

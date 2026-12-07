@@ -1,7 +1,7 @@
 # How to calibrate
 
-_Checked against git dcb84ef plus stage 2 run files (feature/calibration-repeat-and-docs),
-2026-12-07. Command syntax comes from the code:
+_Checked against git c36da18 plus the stage 2 gate and g4 slit scan
+(feature/calibration-repeat-and-docs), 2026-12-07. Command syntax comes from the code:
 `docs/command_reference.md` (generated from the docstrings) and `python -m <package> --help`.
 If either disagrees with this page, the code is right and this page is out of date._
 
@@ -22,7 +22,7 @@ affects, then everything below it.
 | 3 | Stage 1 edge: g1 (g2 follows) | `manual_g1`, `manual_g2` | after realigning stage 1, or when 1 moved the axis | in use: four bench sessions, 2026-11-18 to 2026-12-04 (RAM-F10s) |
 | 3a | Daily g1 offset check | the g1 offset and g1's home | every morning, lamp on | planned (below) |
 | 4 | g2 pointing | `manual_g2` offset | after realigning between the stages | by hand, from the band row; gate to follow (#37) |
-| 5 | Stage 2: g3/g4 | `manual_g3`, `manual_g4` | after realigning stage 2 | run files and fit ready; gates and g4 walk to come (#29) |
+| 5 | Stage 2: g3/g4 | `manual_g3`, `manual_g4` | after realigning stage 2 | run files, fit and g4 slit scan ready; first bench session to come (#29) |
 | 6 | Polarisation response | not yet defined | before choosing the periscope geometry | to follow |
 
 ## How every calibration package works
@@ -287,16 +287,21 @@ slit, so the slit is set, with stage 2 aligned on the beam, before any stage 2 w
   g3 is stepped through offsets. One g3 step moves stage 2's edge about 2.1 nm (stage 2 has
   300 grooves/mm gratings on stage 2's original motors), so the walk is coarser than stage
   1's. The Ar-Hg axis references are taken as in 3.
-- **A g4 walk.** With the TRIAX slit narrowed, g4 alone is stepped and the intensity of the
-  filtered light through the slit is recorded. The maximum gives g4's best alignment at each
-  wavelength, which shows whether g4 follows g3. If the g4 maxima do not track the g3 edge,
-  there is residual dispersion between the two.
+- **The g4 slit scan.** With the TRIAX entrance slit narrowed (~50 um) so it acts as the
+  aperture, g4 alone is stepped across at each centre (`stage2_g4_slit_scan.txt`) and the light
+  through the slit recorded. The middle of that window is g4's best pointing at that wavelength.
+  `fit-g4` reports, for each centre, the best g4 against where the calibration in use puts it
+  (the offset), how that offset changes across the centres (does g4 follow g3?), and how the
+  best g4 changes with wavelength within one frame (residual dispersion between g3 and g4). It
+  is a measurement: nothing is applied.
 - **No band-row analysis.** Stage 2 sends its light into the TRIAX in-plane, with no periscope,
   so a g4 pointing error is not expected to move the band along the slit, as a g2 error does
   in stage 1. The analysis will know which stage it is reading and skip the row analysis for
   stage 2.
 - **Gates.** Stage 2's edge width and drive scatter have not been measured, so its fit residual
-  gate reports the number without a pass limit until the first sessions set one.
+  gate reports the number without a pass limit (it still fails above 0.30 nm) until the first
+  sessions set one. Its other limits are stage 1's, apart from the slope range (1-4 nm per g3
+  step).
 
 **What runs already.** The run files and the analysis take stage 2 (DECISIONS section 7):
 
@@ -307,19 +312,24 @@ runfile data/runfiles/stage2_single_steps.txt
 runfile data/runfiles/stage2_repeatability.txt
 runfile data/runfiles/stage2_axis_references.txt    Ar-Hg, slit ~50 um
 python -m filter_calibration fit data/runfile_logs/stage2_*_<YYYYMMDD>_*.txt
+runfile data/runfiles/stage2_g4_slit_scan.txt       halogen, TRIAX slit ~50 um
+python -m filter_calibration fit-g4 data/runfile_logs/stage2_g4_slit_scan_<YYYYMMDD>_*.txt
 ```
+
+`fit` leaves the g4 slit scan's frames out, so a wildcard that catches its log does no harm.
 
 The walk steps g3 from -4 to +4 round `sm <centre>` (g4 following at the master's pairing),
 with open and closed frames at +/-30 steps; `fit` reads the stage from the frames' names and
 reports in g3 and g4 terms (`g3_calibration.png`). On a simulated stage 2 bench it recovers the
-planted g3 calibration. Still to come: the g4 intensity walk, and the stage 2 fit residual gate
-without a pass limit (until then it is judged on stage 1's 0.20 / 0.30 nm).
+planted g3 calibration, and `fit-g4` recovers a planted g4 offset, trend and residual
+dispersion. Not yet done: a first bench session, and applying a g4 correction (once a scan shows
+what it should be).
 
 **g3 and g4 in the calibration in use.** `manual_g3` and `manual_g4` are each a straight line,
 unchanged since at least July 2025: g4 turns opposite to g3, but at a slope 3 % smaller
 (-0.456 against 0.470 steps/nm), so g3 + g4 drifts from 0 at 700 nm to about +3 steps at
 940 nm. It is not recorded whether that difference was put in on purpose (g4 compensating
-residual dispersion into the TRIAX) or is fit error. The g4 walk will measure it.
+residual dispersion into the TRIAX) or is fit error. The g4 slit scan will measure it.
 
 ## 6. Polarisation response (to follow)
 

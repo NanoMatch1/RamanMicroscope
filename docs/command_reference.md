@@ -2,7 +2,7 @@
 
 _Generated from the command docstrings by `tools/build_command_reference.py`; do not edit by hand. Change the docstring and re-run the script._
 
-_Built from git dcb84ef on feature/calibration-repeat-and-docs, with uncommitted changes._
+_Built from git c36da18 on feature/calibration-repeat-and-docs, with uncommitted changes._
 
 Type a command and its arguments at the prompt, separated by spaces, e.g. `st 800`. `help` prints the same text; `exit` closes the camera and quits.
 
@@ -1156,6 +1156,10 @@ from the repository root.
         options too, including --apply. The window shows where each frame's neighbours put the
         edge while you choose; --hide-prediction hides it (manual_review.py says why).
 
+    python -m filter_calibration fit-g4 data/runfile_logs/stage2_g4_slit_scan_*.txt
+        stage 2: where g4 points best through the narrowed TRIAX slit at each centre, against the
+        calibration in use, and whether g4 follows g3 (g4_slit_analysis.py); a report in
+        data/filter_calibration_reports/stage2_g4_<time>/, nothing to apply
     python -m filter_calibration bundle data/runfile_logs/stage1_*_20261201_*.txt             --session 2026-12-01_stage1-edge-<what> [--include data/s1ref_*]
         copies the session (run logs, their frames, the master calibration the logs record) into
         a new raman-notebook bench session folder, with a checksum manifest and a README

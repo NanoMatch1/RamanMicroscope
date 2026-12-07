@@ -3,7 +3,8 @@ The run files for calibrating a filter stage's edge motor against its cutoff edg
 `runfile` command. Every writer takes the stage (stages.py); the text below describes stage 1
 (g1, g2 following, 'sg', files stage1_*.txt). Stage 2's files (stage2_*.txt) are the same with
 g3, g4 following, 'sm' (which moves g3 and g4 only) and the stage's own offsets and set-up; the
-g2 pinhole scans are stage 1's only.
+g2 pinhole scans are stage 1's only; stage 2 has a g4 slit scan instead (stage2_g4_slit_scan.txt:
+g4 alone through the narrowed TRIAX slit, g4_slit_scan_lines).
 
 What is measured: the stage 1 edge (the laser-injection mirror's cleaved edge) seen on the CCD
 through a broadband lamp spectrum, as g1 turns. The edge position against g1 steps calibrates g1;
@@ -85,9 +86,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from .frame_names import (PINHOLE_POSITIONS, START_VISIT, STILL_VISIT, axis_reference_name,
-                          edge_walk_name, g2_pinhole_scan_name, gratings_visit,
-                          repeatability_name, single_step_name, triax_visit)
-from .stages import STAGE_1, STAGES
+                          edge_walk_name, g2_pinhole_scan_name, g4_slit_scan_name,
+                          gratings_visit, repeatability_name, single_step_name, triax_visit)
+from .stages import STAGE_1, STAGE_2, STAGES
 
 REPOSITORY_DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUTPUT_DIRECTORY = os.path.join(REPOSITORY_DIRECTORY, 'data', 'runfiles')
@@ -103,6 +104,13 @@ REPEATABILITY_CYCLES = 3
 DEFAULT_G2_CENTRES_NM = (760, 840, 920)
 G2_SCAN_HALF_RANGE_STEPS = 25
 G2_SCAN_STEP = 1
+DEFAULT_G4_CENTRES_NM = (760, 800, 840)
+G4_SCAN_HALF_RANGE_STEPS = 10
+G4_SCAN_STEP = 1
+G4_SLIT_SET_UP = 'As the stage 2 edge walk (halogen lamp before stage 2, through the irises; ' \
+                 'stage 2 intermediate slit in; laser off), with the TRIAX entrance slit ' \
+                 'narrowed to ~50 um (set by hand first: men moves it by a relative amount).'
+G4_MOVES_ALONE = 'g3 stays where sm puts it; g4 alone moves.'
 PINHOLE_SET_UP = 'As the edge walk (halogen lamp, laser off, stage 2 intermediate slit out, ' \
                  'TRIAX slit ~500 um), plus a ~1 mm pinhole {position}; camera reading the ' \
                  'whole sensor (no ROI).'
@@ -119,6 +127,8 @@ def run_file_names(stage=STAGE_1):
     if stage is STAGE_1:
         names.update({f'g2_pinhole_{pinhole}': f'stage1_g2_pinhole_{pinhole}.txt'
                       for pinhole in PINHOLE_POSITIONS})
+    if stage is STAGE_2:
+        names['g4_slit_scan'] = 'stage2_g4_slit_scan.txt'
     return names
 
 
@@ -394,6 +404,32 @@ def g2_pinhole_scan_lines(pinhole, centres_nm, chip_placement,
     return lines
 
 
+def g4_slit_scan_lines(centres_nm, chip_placement, half_range_steps=G4_SCAN_HALF_RANGE_STEPS,
+                       step=G4_SCAN_STEP, exposure_seconds=None):
+    """Run file lines for the g4 slit scan (stage 2): at each centre, 'sm' there, then g4 alone
+    from -half_range to +half_range in steps of `step`, each position reached from below, one
+    frame at each, with the TRIAX slit narrowed so it acts as the aperture: the light through it
+    against the g4 count is a window whose centre is g4's best pointing at that wavelength
+    (g4_slit_analysis.py). Ends with 'sm' at the last centre, so g4 is left matched to g3."""
+    lines = header_lines('Stage 2 g4 slit scan: g4 alone through the narrowed TRIAX slit',
+                         exposure_seconds, set_up=G4_SLIT_SET_UP, motion=G4_MOVES_ALONE,
+                         stage=STAGE_2)
+    offsets = list(range(-half_range_steps, half_range_steps + 1, step))
+    for centre_nm in centres_nm:
+        lines += ['', f'# Centre {centre_nm} nm'] + centre_lines(centre_nm, chip_placement,
+                                                                   STAGE_2)
+        lines += [f'g4 {offsets[0] - APPROACH_STEPS}', f'g4 {APPROACH_STEPS}']
+        position = offsets[0]
+        for offset in offsets:
+            if offset != position:
+                lines.append(f'g4 {offset - position}')
+                position = offset
+            lines += frame_lines(g4_slit_scan_name(centre_nm, offset))
+    if centres_nm:
+        lines += ['', '# Leave g4 matched to g3', f'sm {centres_nm[-1]}']
+    return lines
+
+
 def write_run_file(lines, path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w') as run_file:
@@ -408,10 +444,12 @@ def write_all_run_files(output_directory, centres_nm, single_step_centre_nm,
                         grating_pair_at=grating_pair_from_calibration,
                         g2_centres_nm=DEFAULT_G2_CENTRES_NM,
                         g2_half_range_steps=G2_SCAN_HALF_RANGE_STEPS, g2_step=G2_SCAN_STEP,
-                        g2_exposure_seconds=None, triax_positions_from=None, stage=STAGE_1):
+                        g2_exposure_seconds=None, triax_positions_from=None, stage=STAGE_1,
+                        g4_centres_nm=DEFAULT_G4_CENTRES_NM,
+                        g4_half_range_steps=G4_SCAN_HALF_RANGE_STEPS, g4_exposure_seconds=None):
     """Write every run file of a stage (run_file_names(stage)); returns {kind: path}.
     grating_pair_at(centre_nm, stage) gives the follower's pairing; the g2 pinhole scans are
-    written for stage 1 only.
+    written for stage 1 only, the g4 slit scan for stage 2 only.
 
     triax_positions_from: path of an edge walk run file whose 'st' values every file copies (see
     the module docstring). It is read whole before anything is written, so it may be the walk
@@ -440,6 +478,10 @@ def write_all_run_files(output_directory, centres_nm, single_step_centre_nm,
             run_file_lines[f'g2_pinhole_{pinhole}'] = g2_pinhole_scan_lines(
                 pinhole, g2_centres_nm, chip_placement, g2_half_range_steps, g2_step,
                 exposure_seconds=g2_exposure_seconds)
+    if stage is STAGE_2:
+        run_file_lines['g4_slit_scan'] = g4_slit_scan_lines(
+            g4_centres_nm, chip_placement, g4_half_range_steps,
+            exposure_seconds=g4_exposure_seconds)
     names = run_file_names(stage)
     paths = {}
     for kind, lines in run_file_lines.items():

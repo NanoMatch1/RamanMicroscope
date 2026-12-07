@@ -33,8 +33,8 @@ import numpy as np
 
 from .axis_reference import AxisReferenceSettings, measure_axis_reference
 from .edge_fit import EdgeFitSettings, analyse_edge_frame
-from .frame_names import (AXIS_REFERENCE, EDGE_WALK, G2_PINHOLE_SCAN, REFERENCE, REPEATABILITY,
-                          SINGLE_STEP)
+from .frame_names import (AXIS_REFERENCE, EDGE_WALK, G2_PINHOLE_SCAN, G4_SLIT_SCAN, REFERENCE,
+                          REPEATABILITY, SINGLE_STEP)
 from .manual_review import ManualSelectionError, fit_manual_selection
 from .run_files import follower_steps_per_edge_step
 from .session import load_frame
@@ -255,7 +255,8 @@ def analyse_frames(found, settings, frame_loader, manual_selections=None):
         frame_name = record.frame_name
         analysis = FrameAnalysis(record=record)
         frames.append(analysis)
-        if record.frame_path is None or frame_name.kind in (AXIS_REFERENCE, G2_PINHOLE_SCAN):
+        if record.frame_path is None or \
+                frame_name.kind in (AXIS_REFERENCE, G2_PINHOLE_SCAN, G4_SLIT_SCAN):
             continue
         if frame_name.kind == REFERENCE and ('dark' in frame_name.name or
                                              'arhg' in frame_name.name):

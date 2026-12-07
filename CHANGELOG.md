@@ -12,6 +12,22 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Stage 2: fit residual without a pass line; the g4 slit scan (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`. DECISIONS §8; issue #29.
+
+- **Stage 2's fit residual gate has no pass line** until the g3 drive's scatter is measured; it
+  still fails above 0.30 nm.
+- **g4 slit scan:** `plan --stage 2` also writes `stage2_g4_slit_scan.txt` (g4 alone, -10..+10
+  steps round `sm`, at 760, 800 and 840 nm, TRIAX slit ~50 um; `--g4-centres`,
+  `--g4-half-range`, `--g4-exposure`), and **`python -m filter_calibration fit-g4 <logs>`**
+  reports g4's best pointing at each centre against the calibration in use, the trend across
+  centres, the residual dispersion within a frame, and the band's rows per g4 step (about 0:
+  no periscope). Known-answer tests recover a planted offset, trend and dispersion. Nothing is
+  applied. `fit` leaves the scan's frames out.
+- The simulated bench's pointing model is the follower's (`true_edge_to_follower_centre`,
+  `aperture_in`, ...), for g2 through a pinhole or g4 through the TRIAX slit.
+
 ## Stage 2 run files and a simulated stage 2 bench (2026-12-07)
 
 Branch `feature/calibration-repeat-and-docs`. Issue #29.

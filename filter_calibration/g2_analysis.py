@@ -35,7 +35,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .frame_names import G2_PINHOLE_SCAN
-from .pinhole_scan import PinholeScanSettings, fit_window, scan_light, track_band
+from .pinhole_scan import (PinholeScanSettings, centre_at_wavelength, fit_window, scan_light,
+                           track_band)
 from .session import load_frame
 
 REFERENCE_PINHOLE = 'stage2'
@@ -124,19 +125,6 @@ def group_scans(frames_found):
             for (pinhole, centre), records in sorted(groups.items())]
 
 
-def _centre_at_wavelength(block_wavelengths, block_fits, centre_nm):
-    """(centre count at centre_nm, its uncertainty, slope steps/nm) from the block centres'
-    straight line, or None when fewer than two blocks have a centre."""
-    points = [(wavelength, fit.centre_count, max(fit.centre_uncertainty, 1e-3))
-              for wavelength, fit in zip(block_wavelengths, block_fits) if fit is not None]
-    if len(points) < 2:
-        return None
-    wavelengths, centres, uncertainties = (np.array(column) for column in zip(*points))
-    coefficients, covariance = np.polyfit(wavelengths - centre_nm, centres, 1,
-                                          w=1 / uncertainties, cov='unscaled')
-    return float(coefficients[1]), float(np.sqrt(covariance[1, 1])), float(coefficients[0])
-
-
 def analyse_scan(scan, master, settings, frame_loader):
     """Fill one CentreScan in place."""
     frames = [frame_loader(record.frame_path) for record in scan.records]
@@ -164,7 +152,7 @@ def analyse_scan(scan, master, settings, frame_loader):
     scan.total_fit = fit_window(scan.light.g2_counts, scan.light.total_light)
     scan.block_fits = [fit_window(scan.light.g2_counts, light)
                        for light in scan.light.block_light]
-    at_wavelength = _centre_at_wavelength(scan.light.block_wavelengths_nm, scan.block_fits,
+    at_wavelength = centre_at_wavelength(scan.light.block_wavelengths_nm, scan.block_fits,
                                           scan.reference_wavelength_nm)
     if at_wavelength is not None:
         scan.centre_count, scan.centre_uncertainty, scan.mismatch_steps_per_nm = at_wavelength

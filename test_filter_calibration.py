@@ -759,9 +759,9 @@ def g2_bench(offset_steps=G2_TRUE_OFFSET_STEPS, master=None, **overrides):
     g1_counts = np.polyval(master['manual_g1']['wl_to_g1'], wavelengths)
     edges = np.polyval(master['manual_g1']['g1_to_wl'], g1_counts)
     g2_centres = np.polyval(master['manual_g2']['wl_to_g2'], edges) + offset_steps
-    settings = dict(SMALL_BENCH, band_row=100.0, band_rows_per_g2_step=1.5, pinhole_in=True,
+    settings = dict(SMALL_BENCH, band_row=100.0, band_rows_per_follower_step=1.5, aperture_in=True,
                     true_edge_count_to_nm=tuple(master['manual_g1']['g1_to_wl']),
-                    true_g1_to_g2_centre=tuple(np.polyfit(g1_counts, g2_centres, 4)))
+                    true_edge_to_follower_centre=tuple(np.polyfit(g1_counts, g2_centres, 4)))
     settings.update(overrides)
     return SimulatedFilterBench(**settings)
 
@@ -781,7 +781,7 @@ def test_g2_scan_names_parse_back_and_the_edge_analysis_leaves_them_alone(worksp
     lines = run_files.g2_pinhole_scan_lines('stage1', [800], CHIP_PLACEMENT, half_range_steps=2)
     names = [line.split()[1] for line in lines if line.startswith('filename ')]
     parsed = [frame_names.parse_frame_name(name) for name in names]
-    assert [frame_name.g2_offset_steps for frame_name in parsed] == [-2, -1, 0, 1, 2]
+    assert [frame_name.follower_offset_steps for frame_name in parsed] == [-2, -1, 0, 1, 2]
     assert {(frame_name.kind, frame_name.pinhole, frame_name.centre_nm) for frame_name in parsed} \
         == {(frame_names.G2_PINHOLE_SCAN, 'stage1', 800)}
     assert all(frame_name.edge_offset_steps is None for frame_name in parsed)
@@ -813,7 +813,7 @@ def test_g2_scans_recover_the_offset_the_target_row_and_the_rows_per_step(worksp
     assert [scan.centre_nm for scan in analysis.scans] == [760, 840, 920]
     for scan in analysis.scans:
         assert abs(scan.offset_steps - G2_TRUE_OFFSET_STEPS) < 0.15, scan.offset_steps
-        assert abs(scan.rows_per_g2_step - bench.band_rows_per_g2_step) < 0.1
+        assert abs(scan.rows_per_g2_step - bench.band_rows_per_follower_step) < 0.1
         middle_column_nm = frame_axis_nm(
             CHIP_PLACEMENT.st_wavelength_for_chip_centre(scan.centre_nm))[512]
         expected_row = bench.band_row + bench.band_rows_per_nm * \
@@ -1669,7 +1669,7 @@ def test_stage_2_names_and_run_files_use_its_own_motors_and_move():
     assert 'sm 720' in repeat and not any(line.startswith('sg ') for line in repeat)
     assert set(run_files.run_file_names(STAGE_2).values()) == {
         'stage2_edge_walk.txt', 'stage2_single_steps.txt', 'stage2_repeatability.txt',
-        'stage2_axis_references.txt'}
+        'stage2_axis_references.txt', 'stage2_g4_slit_scan.txt'}
 
 
 def test_the_follower_ratio_and_limits_come_from_the_stage():
@@ -1763,9 +1763,88 @@ def test_plan_stage_2_writes_the_stage_2_run_files(workspace):
     assert filter_calibration_main(['plan', '--stage', '2', '--exposure', '1',
                                     '--axis-exposure', '15', '--output-directory', output]) == 0
     assert sorted(os.listdir(output)) == ['stage2_axis_references.txt', 'stage2_edge_walk.txt',
-                                          'stage2_repeatability.txt', 'stage2_single_steps.txt']
+                                          'stage2_g4_slit_scan.txt', 'stage2_repeatability.txt',
+                                          'stage2_single_steps.txt']
     with open(os.path.join(output, 'stage2_edge_walk.txt')) as walk_file:
         walk = walk_file.read().splitlines()
     assert 'sm 800' in walk and 'filename s2edge_t800_g3m004' in walk
     assert any(line.startswith('# Halogen lamp in the straight section before stage 2')
                for line in walk)
+
+
+def g4_slit_bench(master, offset_steps, trend_steps_per_g3_step=0.0, pointing_steps_per_nm=0.0):
+    """A stage 2 bench whose best g4 sits offset_steps (plus a trend in the g3 count) from where
+    the master's manual_g4 puts it for the wavelength manual_g3 gives, seen through the narrowed
+    TRIAX slit (the aperture)."""
+    edge_to_wl = np.poly1d(master['manual_g3']['g3_to_wl'])
+    wl_to_g4 = np.poly1d(master['manual_g4']['wl_to_g4'])
+    planted = wl_to_g4(edge_to_wl) + np.poly1d([trend_steps_per_g3_step, offset_steps])
+    return SimulatedFilterBench(**dict(SMALL_BENCH, **STAGE_2_BENCH),
+                                true_edge_to_follower_centre=tuple(planted.coeffs),
+                                aperture_in=True, pointing_steps_per_nm=pointing_steps_per_nm)
+
+
+def play_g4_slit_scan(workspace, bench, centres=(760, 800, 840)):
+    master = load_master()
+    player = RunFilePlayer(bench, workspace['data'], workspace['logs'], master, slit_width_um=50,
+                           stage=STAGE_2)
+    return [player.play(run_files.g4_slit_scan_lines(centres, CHIP_PLACEMENT,
+                                                     exposure_seconds=1.0), 'g4scan.txt')]
+
+
+def test_the_g4_slit_scan_finds_a_planted_g4_offset_and_a_flat_band(workspace):
+    """Known answer: best g4 planted +1.5 steps from the calibration in use at every centre. The
+    scan finds +1.5 at each centre with no trend, no residual dispersion and the band not moving
+    with g4 (stage 2 has no periscope); every check passes; fit-g4 writes its report."""
+    from filter_calibration.g4_slit_analysis import analyse_g4_slit_session, run_g4_checks
+    master = load_master()
+    logs = play_g4_slit_scan(workspace, g4_slit_bench(master, 1.5))
+    analysis = analyse_g4_slit_session(read_session(logs, workspace['data']), master)
+    assert [scan.centre_nm for scan in analysis.scans] == [760, 800, 840]
+    for scan in analysis.scans:
+        assert scan.offset_steps == pytest.approx(1.5, abs=0.1), scan.centre_nm
+        assert abs(scan.mismatch_steps_per_nm) < 0.005
+        assert abs(scan.rows_per_g4_step) < 0.05
+    assert analysis.mean_offset_steps == pytest.approx(1.5, abs=0.1)
+    assert abs(analysis.offset_trend_steps_per_100nm) < 0.2
+    assert set(verdicts(run_g4_checks(analysis)).values()) == {PASS}
+
+    assert filter_calibration_main(['fit-g4', *logs, '--data-directory', workspace['data'],
+                                    '--report-directory', workspace['reports']]) == 0
+    report = glob.glob(os.path.join(workspace['reports'], 'stage2_g4_*'))[0]
+    assert os.path.isfile(os.path.join(report, 'g4_slit_scan.png'))
+    with open(os.path.join(report, 'results.json')) as results_file:
+        assert json.load(results_file)['mean_offset_steps'] == pytest.approx(1.5, abs=0.1)
+
+
+def test_the_g4_slit_scan_measures_a_planted_trend_and_residual_dispersion(workspace):
+    """Known answer: g4's best count drifts 0.02 steps per g3 step from the calibration in use
+    (about 0.94 steps per 100 nm at 0.47 g3 steps/nm), and within a frame the best g4 changes by
+    -0.03 steps per nm (pointing +0.03 steps per nm away from the edge). Both are recovered and
+    flagged."""
+    from filter_calibration.g4_slit_analysis import analyse_g4_slit_session, run_g4_checks
+    master = load_master()
+    logs = play_g4_slit_scan(workspace, g4_slit_bench(master, 1.5, 0.02, 0.03),
+                             centres=(720, 800, 880))
+    analysis = analyse_g4_slit_session(read_session(logs, workspace['data']), master)
+    g3_steps_per_nm = master['manual_g3']['wl_to_g3'][0]
+    assert analysis.offset_trend_steps_per_100nm == pytest.approx(
+        0.02 * g3_steps_per_nm * 100, abs=0.15)
+    for scan in analysis.scans:
+        assert scan.mismatch_steps_per_nm == pytest.approx(-0.03, abs=0.005)
+    results = verdicts(run_g4_checks(analysis))
+    assert results['g4 follows g3'] == WARN and results['residual dispersion'] == WARN
+
+
+def test_fit_leaves_the_g4_slit_scan_frames_out(workspace):
+    """A wildcard over a stage 2 session's logs catches the g4 slit scan's too: `fit` must give
+    the same calibration with it as without it."""
+    master = load_master()
+    bench = g4_slit_bench(master, 1.5)
+    edge_logs = play_stage_2_session(workspace, bench)
+    scan_logs = play_g4_slit_scan(workspace, bench, centres=(800,))
+    without = analyse(workspace, edge_logs)
+    with_scan = analyse(workspace, edge_logs + scan_logs)
+    assert with_scan.calibration.coefficients == pytest.approx(without.calibration.coefficients)
+    assert all(frame.result is None for frame in with_scan.frames
+               if frame.record.frame_name.kind == frame_names.G4_SLIT_SCAN)

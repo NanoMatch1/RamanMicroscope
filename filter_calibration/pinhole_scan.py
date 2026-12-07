@@ -189,3 +189,16 @@ def scan_light(images, wavelength_nm, g2_counts, band_track, settings=PinholeSca
     return ScanLight(g2_counts=np.asarray(g2_counts, dtype=float), total_light=total_light,
                      block_wavelengths_nm=block_wavelengths, block_light=block_light,
                      lit_columns=lit_columns)
+
+
+def centre_at_wavelength(block_wavelengths, block_fits, centre_nm):
+    """(centre count at centre_nm, its uncertainty, slope steps/nm) from the block centres'
+    straight line, or None when fewer than two blocks have a centre."""
+    points = [(wavelength, fit.centre_count, max(fit.centre_uncertainty, 1e-3))
+              for wavelength, fit in zip(block_wavelengths, block_fits) if fit is not None]
+    if len(points) < 2:
+        return None
+    wavelengths, centres, uncertainties = (np.array(column) for column in zip(*points))
+    coefficients, covariance = np.polyfit(wavelengths - centre_nm, centres, 1,
+                                          w=1 / uncertainties, cov='unscaled')
+    return float(coefficients[1]), float(np.sqrt(covariance[1, 1])), float(coefficients[0])

@@ -18,6 +18,8 @@ here, so every name a run file writes is one the analysis can read. The prefix i
                                                    at stage 1's exit (stage1); g2 12 steps below
                                                    'sg 800', g1 where 'sg 800' put it (stage 1
                                                    only)
+    g4 slit scan     s2g4slit_t800_g4m003          g4 alone 3 steps below 'sm 800', TRIAX slit
+                                                   narrowed (stage 2 only)
     reference        s1ref_<anything>              taken by hand (slit series, dark, check pair)
 
 Names are lower case: typed commands are lower-cased by the application.
@@ -33,6 +35,7 @@ SINGLE_STEP = 'single_step'
 REPEATABILITY = 'repeatability'
 AXIS_REFERENCE = 'axis_reference'
 G2_PINHOLE_SCAN = 'g2_pinhole_scan'
+G4_SLIT_SCAN = 'g4_slit_scan'
 REFERENCE = 'reference'
 
 START_VISIT = 'start'
@@ -55,6 +58,7 @@ _PATTERNS = {
     AXIS_REFERENCE: re.compile(rf'^{_STAGE}axis_t(?P<centre>\d+)_arhg$'),
     G2_PINHOLE_SCAN: re.compile(rf'^s1g2_(?P<pinhole>{"|".join(PINHOLE_POSITIONS)})'
                                 rf'_t(?P<centre>\d+)_{_G2_OFFSET}$'),
+    G4_SLIT_SCAN: re.compile(r'^s(?P<stage>2)g4slit_t(?P<centre>\d+)_g4([mp])(\d{3})$'),
     REFERENCE: re.compile(rf'^{_STAGE}ref_[a-z0-9_]+$'),
 }
 
@@ -68,7 +72,8 @@ class FrameName:
     edge_offset_steps: int = None   # edge-motor steps from where the stage's move put it
     sequence: int = None            # single-step number, or repeatability cycle
     visit: str = None               # repeatability: start, still, triax_from<nm>, gratings_from<nm>
-    g2_offset_steps: int = None     # g2 pinhole scan: g2 steps from where 'sg <centre>' put it
+    follower_offset_steps: int = None   # g2 pinhole or g4 slit scan: follower steps from where
+                                        # the stage's move ('sg', 'sm') put it
     pinhole: str = None             # g2 pinhole scan: where the pinhole was (PINHOLE_POSITIONS)
     stage: int = 1                  # the filter stage (stages.py)
 
@@ -121,10 +126,14 @@ def axis_reference_name(centre_nm, stage=STAGE_1):
     return f'{stage.frame_prefix}axis_t{centre_nm}_arhg'
 
 
-def g2_pinhole_scan_name(pinhole, centre_nm, g2_offset_steps):
+def g4_slit_scan_name(centre_nm, follower_offset_steps):
+    return f's2g4slit_t{centre_nm}_g4{offset_label(follower_offset_steps)}'
+
+
+def g2_pinhole_scan_name(pinhole, centre_nm, follower_offset_steps):
     if pinhole not in PINHOLE_POSITIONS:
         raise ValueError(f'pinhole must be one of {list(PINHOLE_POSITIONS)}, not {pinhole!r}')
-    return f's1g2_{pinhole}_t{centre_nm}_g2{offset_label(g2_offset_steps)}'
+    return f's1g2_{pinhole}_t{centre_nm}_g2{offset_label(follower_offset_steps)}'
 
 
 def parse_frame_name(name):
@@ -142,7 +151,7 @@ def parse_frame_name(name):
                 fields['motor'] != STAGES[stage_number].edge_motor:
             return None
         offset = None
-        if kind in (EDGE_WALK, SINGLE_STEP, G2_PINHOLE_SCAN):
+        if kind in (EDGE_WALK, SINGLE_STEP, G2_PINHOLE_SCAN, G4_SLIT_SCAN):
             sign_letter, digits = match.groups()[-2:]
             offset = (-1 if sign_letter == 'm' else 1) * int(digits)
         return FrameName(stage=stage_number,
@@ -151,6 +160,6 @@ def parse_frame_name(name):
             edge_offset_steps=offset if kind in (EDGE_WALK, SINGLE_STEP) else None,
             sequence=int(fields['sequence']) if fields.get('sequence') else None,
             visit=fields.get('visit'),
-            g2_offset_steps=offset if kind == G2_PINHOLE_SCAN else None,
+            follower_offset_steps=offset if kind in (G2_PINHOLE_SCAN, G4_SLIT_SCAN) else None,
             pinhole=fields.get('pinhole'))
     return None

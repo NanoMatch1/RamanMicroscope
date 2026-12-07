@@ -35,6 +35,10 @@ from the repository root.
         options too, including --apply. The window shows where each frame's neighbours put the
         edge while you choose; --hide-prediction hides it (manual_review.py says why).
 
+    python -m filter_calibration fit-g4 data/runfile_logs/stage2_g4_slit_scan_*.txt
+        stage 2: where g4 points best through the narrowed TRIAX slit at each centre, against the
+        calibration in use, and whether g4 follows g3 (g4_slit_analysis.py); a report in
+        data/filter_calibration_reports/stage2_g4_<time>/, nothing to apply
     python -m filter_calibration bundle data/runfile_logs/stage1_*_20261201_*.txt \
             --session 2026-12-01_stage1-edge-<what> [--include data/s1ref_*]
         copies the session (run logs, their frames, the master calibration the logs record) into
@@ -70,15 +74,17 @@ from .g2_analysis import analyse_g2_session
 from .g2_checks import run_g2_checks
 from .g2_plots import save_g2_plots
 from .g2_report import write_g2_report
+from .g4_slit_analysis import analyse_g4_slit_session, run_g4_checks
+from .g4_slit_report import plot_g4_slit_scan, write_g4_report
 from .manual_review import (ManualSelectionError, ReviewSettings, frames_needing_review,
                             read_selections)
 from .manual_review_session import ReviewCancelled, review_session
 from .plots import save_all_plots
 from .promotion import apply_g2_offset, apply_proposed_calibration
 from .report import REPOSITORY_ROOT, new_report_directory, provenance, write_report
-from .run_files import (DEFAULT_G2_CENTRES_NM, DEFAULT_OUTPUT_DIRECTORY, DEFAULT_TRIAX_CENTRES_NM,
-                        G2_SCAN_HALF_RANGE_STEPS, G2_SCAN_STEP, REPEATABILITY_CYCLES,
-                        write_all_run_files)
+from .run_files import (DEFAULT_G2_CENTRES_NM, DEFAULT_G4_CENTRES_NM, DEFAULT_OUTPUT_DIRECTORY,
+                        DEFAULT_TRIAX_CENTRES_NM, G2_SCAN_HALF_RANGE_STEPS, G2_SCAN_STEP,
+                        G4_SCAN_HALF_RANGE_STEPS, REPEATABILITY_CYCLES, write_all_run_files)
 from .session import read_session
 from .stages import STAGES
 
@@ -128,6 +134,13 @@ def build_argument_parser():
                       help="g2 pinhole frames' exposure in seconds (the pinhole passes less "
                            'light than the edge walk gets)')
     plan.add_argument('--output-directory', default=DEFAULT_OUTPUT_DIRECTORY)
+    plan.add_argument('--g4-centres', type=int, nargs='+', default=DEFAULT_G4_CENTRES_NM,
+                      help='stage 2: centres of the g4 slit scan')
+    plan.add_argument('--g4-half-range', type=int, default=G4_SCAN_HALF_RANGE_STEPS,
+                      help='stage 2: the g4 slit scan runs from -this to +this g4 steps')
+    plan.add_argument('--g4-exposure', type=float, default=None,
+                      help="stage 2: g4 slit scan frames' exposure in seconds (the narrowed "
+                           'slit passes less light)')
     plan.add_argument('--stage', type=int, choices=sorted(STAGES), default=1,
                       help='the filter stage: 1 (g1, g2 following, sg) or 2 (g3, g4 following, '
                            'sm; the lamp before stage 2, docs/how_to_calibrate.md section 5)')
@@ -192,6 +205,17 @@ def build_argument_parser():
                         help='skip the plot (made by default), for headless runs')
     fit_g2.add_argument('--apply', action='store_true',
                         help='write the g2 offset into manual_g2 of the master calibration')
+
+    fit_g4 = subcommands.add_parser(
+        'fit-g4', help='analyse stage 2 g4 slit scans from their run logs (a measurement: '
+                       'nothing to apply)')
+    fit_g4.add_argument('run_logs', nargs='+')
+    for option, default in (('--data-directory', DEFAULT_DATA_DIRECTORY),
+                            ('--master', DEFAULT_MASTER_PATH),
+                            ('--report-directory', DEFAULT_REPORT_DIRECTORY)):
+        fit_g4.add_argument(option, default=default)
+    fit_g4.add_argument('--no-plots', action='store_true',
+                        help='skip the plot (made by default), for headless runs')
     return parser
 
 
@@ -203,7 +227,9 @@ def run_plan(arguments):
                         g2_half_range_steps=arguments.g2_half_range, g2_step=arguments.g2_step,
                         g2_exposure_seconds=arguments.g2_exposure,
                         triax_positions_from=arguments.triax_positions_from,
-                        stage=STAGES[arguments.stage])
+                        stage=STAGES[arguments.stage], g4_centres_nm=arguments.g4_centres,
+                        g4_half_range_steps=arguments.g4_half_range,
+                        g4_exposure_seconds=arguments.g4_exposure)
     return 0
 
 
@@ -321,6 +347,30 @@ def run_fit_g2(arguments):
     return 0 if session_analysis.proposed is not None else 1
 
 
+def run_fit_g4(arguments):
+    """Analyse stage 2 g4 slit scans (g4_slit_analysis.py): report only."""
+    run_logs = expand_file_arguments(arguments.run_logs)
+    if not run_logs:
+        print(f'No run logs match {arguments.run_logs}.')
+        return 1
+    found = read_session(run_logs, arguments.data_directory)
+    with open(arguments.master) as master_file:
+        master = json.load(master_file)
+    session_analysis = analyse_g4_slit_session(found, master)
+    check_results = run_g4_checks(session_analysis)
+    report_directory = new_report_directory(arguments.report_directory, prefix='stage2_g4')
+    provenance_record = provenance(session_analysis, command_line_text('filter_calibration'),
+                                   arguments.master)
+    print(write_g4_report(report_directory, session_analysis, check_results,
+                          provenance_record), end='')
+    if not arguments.no_plots:
+        path = os.path.join(report_directory, 'g4_slit_scan.png')
+        if plot_g4_slit_scan(session_analysis, path):
+            print(f'Plot: {path}')
+    print(f'Report: {report_directory}')
+    return 0 if session_analysis.mean_offset_steps is not None else 1
+
+
 def run_bundle(arguments):
     """Copy a session into a raman-notebook bench session folder and fit it there
     (bench_session_bundle.py)."""
@@ -351,7 +401,7 @@ def run_bundle(arguments):
 
 
 SUBCOMMANDS = {'plan': run_plan, 'fit': run_fit, 'manual': run_manual, 'fit-g2': run_fit_g2,
-               'bundle': run_bundle}
+               'fit-g4': run_fit_g4, 'bundle': run_bundle}
 
 
 def main(argument_list=None, reviewer=None):

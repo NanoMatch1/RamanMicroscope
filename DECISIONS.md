@@ -200,3 +200,29 @@ generic names (would break the notebook's readers for no gain).
 **Where:** `filter_calibration/stages.py`; read by `frame_names.py`, `session.py`
 (`FrameRecord.edge_count`), `run_files.py`, `analysis.py` (`stage_of_session`), `calibration_checks.py`
 (`limits_for_stage`), `report.py` (`stage_named_keys`), `plots.py`, `promotion.py`.
+
+## §8 Stage 2: no pass line on the fit residual yet; g4 measured by a slit scan, not applied
+
+**Decision:** stage 2's fit residual gate has no pass line (`fit_rms_pass_nm` None in
+`stages.STAGE_2.limit_overrides`): it reports the number, and still fails above stage 1's
+0.30 nm. g4 is measured by a slit scan (`plan --stage 2` writes `stage2_g4_slit_scan.txt`;
+`fit-g4` analyses it): g4 alone across the narrowed TRIAX slit at several centres, the window's
+centre being g4's best pointing. It reports the offset from the calibration in use at each
+centre, its trend across the centres (does g4 follow g3?) and the best g4's change with
+wavelength within a frame (residual dispersion). Nothing is applied from it yet.
+
+**Why:** a pass line is set from the drive's measured scatter (§5 did that for g1, RAM-F10s), and
+the g3 drive has not been measured; at about 2.1 nm per step its floor may differ from g1's. g4's
+calibration in use differs from g3's slope by 3 %, and whether that was deliberate (compensating
+dispersion into the TRIAX) is not recorded; a correction should follow a measurement, not be
+assumed. The slit scan reuses the g2 pinhole scan's band tracking and window fit
+(`pinhole_scan.py`), with the TRIAX slit as the aperture.
+
+**Rejected alternatives:** stage 1's 0.20 nm pass line for stage 2 (set on another drive);
+applying a g4 offset from the first scan (a trend would need a slope change, not an offset, and
+which one is right is what the scan is to show); tracking g4 by the band row (stage 2 has no
+periscope, so the band does not move with g4: the scan reports its rows per g4 step as a check).
+
+**Where:** `filter_calibration/stages.py`, `calibration_checks.py` (`check_fit_residual`),
+`g4_slit_analysis.py`, `g4_slit_report.py`, `run_files.py` (`g4_slit_scan_lines`),
+`frame_names.py` (`G4_SLIT_SCAN`).

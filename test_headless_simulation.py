@@ -1318,9 +1318,9 @@ def test_stage1_g2_pinhole_workflow_recovers_the_simulated_offset():
     g2_centres = np.polyval(master['manual_g2']['wl_to_g2'],
                             np.polyval(master['manual_g1']['g1_to_wl'], g1_counts)) + \
         true_offset_steps
-    bench = SimulatedFilterBench(band_row=500.0, pinhole_in=True, beam_sigma_steps=2.0,
+    bench = SimulatedFilterBench(band_row=500.0, aperture_in=True, beam_sigma_steps=2.0,
                                  true_edge_count_to_nm=tuple(master['manual_g1']['g1_to_wl']),
-                                 true_g1_to_g2_centre=tuple(np.polyfit(g1_counts, g2_centres, 4)))
+                                 true_edge_to_follower_centre=tuple(np.polyfit(g1_counts, g2_centres, 4)))
     lines = stage1_run_files.g2_pinhole_scan_lines(
         'stage2', [800], stage1_run_files.chip_placement_from_files(), half_range_steps=10,
         exposure_seconds=0.1)
@@ -1347,7 +1347,7 @@ def test_stage1_g2_pinhole_workflow_recovers_the_simulated_offset():
     [scan] = session_analysis.scans
     assert len(scan.records) == 21
     assert abs(scan.offset_steps - true_offset_steps) < 0.2, scan.offset_steps
-    assert abs(scan.rows_per_g2_step - bench.band_rows_per_g2_step) < 0.2
+    assert abs(scan.rows_per_g2_step - bench.band_rows_per_follower_step) < 0.2
     results = {result.name: result.verdict for result in run_g2_checks(session_analysis)}
     assert 'FAIL' not in results.values(), results
 

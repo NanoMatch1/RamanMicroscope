@@ -87,7 +87,10 @@ STAGE_2 = StageDescription(
            "through the two irises on stage 2's entrance axis; stage 2 intermediate slit in; "
            'laser off; TRIAX slit ~500 um.',
     procedure_document='docs/how_to_calibrate.md, section 5',
-    limit_overrides={'slope_range_nm_per_step': (1.0, 4.0)})
+    limit_overrides={'slope_range_nm_per_step': (1.0, 4.0),
+                     # no pass line until real sessions measure the g3 drive's scatter; the
+                     # fail line stays at stage 1's 0.30 nm (DECISIONS §5)
+                     'fit_rms_pass_nm': None})
 
 STAGES = {stage.number: stage for stage in (STAGE_1, STAGE_2)}
 
