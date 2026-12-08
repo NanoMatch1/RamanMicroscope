@@ -117,6 +117,33 @@ def check_frames_on_disk(session_analysis, limits):
                      'in the data directory that holds it'])
 
 
+@edge_calibration_check('frames match their run logs')
+def check_frame_identities(session_analysis, limits):
+    """Frames saved since they carry their identity (metadata['run'], run_frames.py) must agree
+    with the log that names them. Nothing is reported for a session whose frames carry none
+    (taken before 2026-12-09), so older reports are unchanged."""
+    found = session_analysis.frames_found
+    if not found.frames_with_identity:
+        return None
+    without = sum(1 for record in found.records if record.frame_path) - \
+        found.frames_with_identity
+    if not found.identity_disagreements:
+        return CheckResult('frames match their run logs', PASS,
+                           f'{found.frames_with_identity} frames agree with their logs'
+                           + (f'; {without} carry no identity' if without else ''))
+    details = [f'{file_key}: ' + '; '.join(disagreements)
+               for file_key, disagreements in found.identity_disagreements]
+    return CheckResult(
+        'frames match their run logs', FAIL,
+        f'{len(found.identity_disagreements)} of {found.frames_with_identity} frames say they '
+        'belong elsewhere', details,
+        likely_causes=['a frame was copied or moved into another run\'s folder',
+                       'a run folder was renamed, or paired with the wrong log',
+                       'the log was edited after the run'],
+        what_to_try=['keep each run folder with its own log, as `runfile` wrote them',
+                     'look at the frame\'s metadata[\'run\'] to see which run took it'])
+
+
 @edge_calibration_check('edges found in the walk')
 def check_edges_found(session_analysis, limits):
     walk = [frame for frame in session_analysis.frames_of_kind(EDGE_WALK)

@@ -2,7 +2,7 @@
 
 _Generated from the command docstrings by `tools/build_command_reference.py`; do not edit by hand. Change the docstring and re-run the script._
 
-_Built from git c36da18 on feature/calibration-repeat-and-docs, with uncommitted changes._
+_Built from git aa0d130 on feature/bench-sessions, with uncommitted changes._
 
 Type a command and its arguments at the prompt, separated by spaces, e.g. `st 800`. `help` prints the same text; `exit` closes the camera and quits.
 
@@ -68,17 +68,43 @@ line is not a known command (or a motor label with a whole number of steps). The
   never starts while a grating is still moving;
 - the run stops at the first command that reports an error, and says which line;
 - Ctrl+C stops the run after the current command, leaving the application running;
-- every command, its time and its result go to a run log in data/runfile_logs/,
-  written as the run goes, so a stopped run still has its record; its header names the
-  software and the calibration in use;
-- every frame the run saves goes into a folder of its own beside the log,
-  data/runfile_logs/<log name>/, which the log's header names: a log and its frames are
-  one unit to archive (copy both), and the analysis reads exactly that run's frames.
-  Typed commands outside a run file still save into data/<frame name>/.
+- every command, its time and its result go to a run log, written as the run goes, so
+  a stopped run still has its record; its header names the software and the
+  calibration in use. The log goes in the open bench session's data/raw/ ('session'),
+  else in data/runfile_logs/;
+- every frame the run saves goes into a folder of its own beside the log, named like it,
+  which the log's header names: a log and its frames are one unit to archive (copy
+  both), and the analysis reads exactly that run's frames. Each frame also records
+  which run, frame name and file index it is, and the motor counts, TRIAX steps and
+  slit the log holds before it (metadata 'run'), which the analysis checks.
+  Typed commands outside a run file save into data/<frame name>/, or into the open
+  bench session;
+- if the checkout was updated after the application started, the run still goes ahead,
+  but the log and the result warn that the code running is not the code on disk.
 Typed commands are lower-cased, so the file name is too; on the lab PC (Windows) the
 case of a path does not matter. `python -m filter_calibration plan` writes the run
 files for the stage 1 cutoff-edge calibration, and `python -m filter_calibration fit`
 analyses their run logs.
+```
+
+### `session`
+
+```text
+Open, close or show the bench session: one folder in raman-notebook that collects a
+session's run logs, frames and analyses as they are taken, ready to commit and sync.
+  session start <what>   opens raman-notebook/bench_sessions/<today>_<what>/, e.g.
+                         'session start g1-g2' -> 2026-12-08_g1-g2. Starting one that
+                         exists resumes it (give its full name for another day's).
+  session end            closes it: writes data/manifest.sha256, copies the master
+                         calibrations the runs used into data/master_calibrations/ and
+                         writes a README skeleton (an existing README is kept)
+  session                says which session is open
+While it is open, every 'runfile' writes its log and frames into the session's
+data/raw/, and typed commands go into a typed-commands log there, with any frame they
+take (so a frame typed by hand is in the session too). Without a session everything is
+saved as before (data/runfile_logs/, data/<frame name>/). The session stays open when
+the application is restarted. Analyse it with
+'python -m filter_calibration fit --session <name>' (docs/how_to_calibrate.md).
 ```
 
 ## Tiger Ti:Sapphire Laser
@@ -1163,7 +1189,20 @@ from the repository root.
     python -m filter_calibration bundle data/runfile_logs/stage1_*_20261201_*.txt             --session 2026-12-01_stage1-edge-<what> [--include data/s1ref_*]
         copies the session (run logs, their frames, the master calibration the logs record) into
         a new raman-notebook bench session folder, with a checksum manifest and a README
-        skeleton, and fits it there (bench_session_bundle.py). Commits nothing.
+        skeleton, and fits it there (bench_session_bundle.py). Commits nothing. For runs taken
+        without a bench session open; a bench session needs no bundling.
+
+A bench session (`session start <what>` in the application, bench_session/) already holds its
+run logs and frames, so `fit`, `manual`, `fit-g2` and `fit-g4` take it by name instead of logs:
+
+    python -m filter_calibration fit --session 2026-12-08_g1-g2
+        the session's edge runs (edge walk, single steps, repeatability, axis references of
+        either stage); the report goes into the session's output/calibration_fit/, with a copy
+        of the master calibration it used. fit-g2 takes the g2 pinhole scans (output/g2_fit/),
+        fit-g4 the g4 slit scans (output/g4_fit/)
+    python -m filter_calibration fit --session 2026-12-08_g1-g2 --runs 140154 131152
+        only the run logs whose names contain these (a run's start time, or any part of its
+        name): for two fits of one day on different runs. Each must match a log
 
 `fit`, `manual` and `fit-g2` save their plots unless --no-plots is given (for headless runs). They expand
 wildcards themselves (the Windows command prompt does not). Each run's frames are in the folder its

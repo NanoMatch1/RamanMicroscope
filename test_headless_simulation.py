@@ -926,10 +926,10 @@ from filter_calibration.simulated_bench import (ARGON_MERCURY, HALOGEN,
                                                 SimulatedFilterBench)
 
 
-def _write_run_file(lines):
+def _write_run_file(lines, file_name='test_run.txt'):
     """A run file in a temporary directory (lower-case path: typed commands are lower-cased)."""
     directory = tempfile.mkdtemp(prefix='headless_runfile_').lower()
-    path = os.path.join(directory, 'test_run.txt')
+    path = os.path.join(directory, file_name)
     with open(path, 'w') as run_file:
         run_file.write('\n'.join(lines) + '\n')
     atexit.register(shutil.rmtree, directory, True)
@@ -1237,6 +1237,46 @@ def test_stage1_repeatability_run_file_runs_end_to_end():
     assert (_g1_steps(), _g2_steps()) == (g1_at_centre, g2_at_centre)
 
 
+def _run_stage1_edge_runs_on_a_simulated_bench(bench):
+    """Run the stage 1 edge session's four run files (small: two centres) through 'runfile' in
+    simulate mode against a simulated stage 1 bench: halogen with the slit at 500 um, then Ar-Hg
+    with it closed to 50 um. The run files carry the names `plan` gives them."""
+    interface = get_interface()
+    microscope = interface.microscope
+    scene = microscope.camera.simulated_scene
+    chip_placement = stage1_run_files.chip_placement_from_files()
+    pair_at = stage1_run_files.grating_pair_from_calibration
+    centres = [780, 820]
+    names = stage1_run_files.RUN_FILE_NAMES
+    halogen_runs = [
+        (names['edge_walk'], stage1_run_files.edge_walk_lines(
+            centres, chip_placement, pair_at, edge_offsets_steps=(-10, 0, 10),
+            exposure_seconds=0.1)),
+        (names['single_steps'], stage1_run_files.single_step_lines(
+            780, chip_placement, pair_at(780), half_range_steps=3, reverse_steps=1,
+            exposure_seconds=0.1)),
+        (names['repeatability'], stage1_run_files.repeatability_lines(
+            780, chip_placement, cycles=1, exposure_seconds=0.1))]
+    axis_run = stage1_run_files.axis_reference_lines(centres, chip_placement, exposure_seconds=0.1)
+
+    scene.override_scene = lambda: bench.image(
+        microscope.get_all_motor_positions(report=False)['g1'], microscope.wavelength_axis,
+        interface.spectrometer.get_triax_steps(), image_height=scene.height)
+    try:
+        slit_width = run_command('ren')
+        run_command(f'men {500 - slit_width}')
+        for file_name, lines in halogen_runs:
+            assert 'Ran all' in run_command(f'runfile {_write_run_file(lines, file_name)}')
+        bench.lamp = ARGON_MERCURY
+        run_command('men -450')
+        assert 'Ran all' in run_command(
+            f'runfile {_write_run_file(axis_run, names["axis_references"])}')
+    finally:
+        bench.lamp = HALOGEN
+        scene.override_scene = None
+        run_command(f'men {slit_width - run_command("ren")}')
+
+
 def test_stage1_edge_calibration_workflow_recovers_the_simulated_bench():
     """The g1 calibration as it is run on the bench: the package's run files, run by 'runfile'
     in simulate mode against a simulated stage 1 bench (halogen with the slit at 500 um, then
@@ -1251,33 +1291,7 @@ def test_stage1_edge_calibration_workflow_recovers_the_simulated_bench():
     log_directory = os.path.join(data_directory, 'runfile_logs')
     logs_before = _run_log_names()
     bench = SimulatedFilterBench(band_row=500.0)
-
-    chip_placement = stage1_run_files.chip_placement_from_files()
-    pair_at = stage1_run_files.grating_pair_from_calibration
-    centres = [780, 820]
-    halogen_runs = [
-        stage1_run_files.edge_walk_lines(centres, chip_placement, pair_at,
-                                         edge_offsets_steps=(-10, 0, 10), exposure_seconds=0.1),
-        stage1_run_files.single_step_lines(780, chip_placement, pair_at(780), half_range_steps=3,
-                                           reverse_steps=1, exposure_seconds=0.1),
-        stage1_run_files.repeatability_lines(780, chip_placement, cycles=1, exposure_seconds=0.1)]
-    axis_run = stage1_run_files.axis_reference_lines(centres, chip_placement, exposure_seconds=0.1)
-
-    scene.override_scene = lambda: bench.image(
-        microscope.get_all_motor_positions(report=False)['g1'], microscope.wavelength_axis,
-        interface.spectrometer.get_triax_steps(), image_height=scene.height)
-    try:
-        slit_width = run_command('ren')
-        run_command(f'men {500 - slit_width}')
-        for lines in halogen_runs:
-            assert 'Ran all' in run_command(f'runfile {_write_run_file(lines)}')
-        bench.lamp = ARGON_MERCURY
-        run_command('men -450')
-        assert 'Ran all' in run_command(f'runfile {_write_run_file(axis_run)}')
-    finally:
-        bench.lamp = HALOGEN
-        scene.override_scene = None
-        run_command(f'men {slit_width - run_command("ren")}')
+    _run_stage1_edge_runs_on_a_simulated_bench(bench)
 
     run_logs = [os.path.join(log_directory, name)
                 for name in sorted(_run_log_names() - logs_before)]
@@ -1297,6 +1311,8 @@ def test_stage1_edge_calibration_workflow_recovers_the_simulated_bench():
     assert session_analysis.repeatability.spread_nm('triax') < 0.05
     results = {result.name: result.verdict for result in run_edge_checks(session_analysis)}
     assert 'FAIL' not in results.values(), results
+    assert results['frames match their run logs'] == 'PASS', \
+        'every frame runfile saved carries an identity that agrees with its log'
 
 
 def test_stage1_g2_pinhole_workflow_recovers_the_simulated_offset():
@@ -1367,6 +1383,143 @@ def test_saved_frame_records_the_wavelength_the_gratings_are_at():
     with np.load(saved_path) as saved:
         metadata = json.loads(str(saved['metadata']))
     assert abs(metadata['_current_parameters']['monochromator_wavelength'] - 720) < 1.0
+
+
+# ----------------------------------------------------------------------------
+# Bench sessions ('session')
+# ----------------------------------------------------------------------------
+
+from bench_session.folders import session_name as bench_session_name
+from filter_calibration.__main__ import main as filter_calibration_main
+from wavelength_calibration.run_frames import read_frame_identity
+
+
+@contextlib.contextmanager
+def _temporary_notebook():
+    """A raman-notebook stand-in for the application to open sessions in; any session left
+    open is ended and the notebook removed afterwards."""
+    interface = get_interface()
+    notebook = tempfile.mkdtemp(prefix='headless_notebook_')
+    os.makedirs(os.path.join(notebook, 'bench_sessions'))
+    notebook_before = interface.notebook_directory
+    interface.notebook_directory = notebook
+    try:
+        yield notebook
+    finally:
+        if interface.bench_session is not None:
+            with contextlib.redirect_stdout(io.StringIO()):
+                interface.run_typed_command('session end')
+        interface.notebook_directory = notebook_before
+        shutil.rmtree(notebook, True)
+
+
+def typed(command):
+    """A command as typed at the prompt (recorded in an open session), checked like
+    run_command."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        result = get_interface().run_typed_command(command)
+    text = str(result)
+    assert 'Error' not in text and 'Traceback' not in text, f"{command!r}: {text}"
+    return result
+
+
+def test_bench_session_collects_runs_and_typed_frames_survives_a_restart_and_closes():
+    """The bench workflow: 'session start', a run file and a frame typed by hand both land in the
+    session's data/raw/ with frames that carry their identity; a restart resumes the session;
+    'session end' writes the manifest, the master and the README and returns saving to data/."""
+    interface = get_interface()
+    acquisition = interface.acq_ctrl
+    with _temporary_notebook() as notebook:
+        assert 'opened' in typed('session start headless probe')
+        name = bench_session_name(['headless', 'probe'])
+        folder = interface.bench_session
+        assert folder.name == name and folder.path == os.path.join(notebook, 'bench_sessions',
+                                                                   name)
+        assert interface.open_session_store.read()['name'] == name
+        assert 'already open' in typed('session start headless-probe')
+        with contextlib.redirect_stdout(io.StringIO()):
+            refused = interface.run_typed_command('session start another')
+        assert 'Error' in refused and 'session end' in refused
+
+        run_file = _write_run_file(['acqtime 0.01', 'filename s1ref_headless_run', 'acquire'],
+                                   'stage1_probe.txt')
+        assert 'Ran all' in typed(f'runfile {run_file}')
+        typed('filename s1ref_headless_typed')
+        typed('acquire')
+
+        time.sleep(1.1)                         # logs are named to the second
+        interface._close_bench_session()        # the application stops without 'session end'
+        interface._resume_open_bench_session()  # and starts again
+        assert interface.bench_session.name == name
+        assert 'is open' in typed('session')
+
+        run_logs = folder.run_log_paths()
+        kinds = sorted(os.path.basename(path).rsplit('_', 2)[0] for path in run_logs)
+        assert kinds == ['stage1_probe', 'typed_commands', 'typed_commands']
+        found = read_session(run_logs, folder.raw_directory)
+        assert sorted(record.name for record in found.records) == [
+            's1ref_headless_run', 's1ref_headless_typed']
+        assert found.frames_with_identity == 2 and not found.identity_disagreements
+        typed_frame = [record for record in found.records
+                       if record.name == 's1ref_headless_typed'][0]
+        identity = read_frame_identity(typed_frame.frame_path)
+        assert identity['bench_session'] == name
+        assert identity['run_id'].startswith('typed_commands_')
+        with open(run_logs[0] if 'typed' in run_logs[0] else run_logs[1]) as typed_log:
+            typed_lines = typed_log.read()
+        assert f'# bench session: {name}' in typed_lines
+        assert '\tfilename s1ref_headless_typed\t' in typed_lines
+        assert '\trunfile ' in typed_lines
+
+        closing = typed('session end')
+        assert 'closed' in closing
+        assert interface.bench_session is None and interface.open_session_store.read() is None
+        assert acquisition.frame_directory_override is None
+        assert acquisition.frame_identity_provider is None
+        for path in ('data/manifest.sha256', 'README.md'):
+            assert os.path.isfile(os.path.join(folder.path, path)), path
+        assert os.listdir(os.path.join(folder.data_directory, 'master_calibrations'))
+        assert 'No bench session' in typed('session')
+
+
+def test_runfile_warns_when_the_checkout_changed_after_the_application_started():
+    """Code pulled while the application runs is not the code running until a restart: the run
+    goes ahead, and the result and the log header say so."""
+    _remove_run_logs_after_tests()
+    microscope = get_interface().microscope
+    software_before = microscope.software
+    microscope.software = dict(software_before, commit='0000000000')
+    try:
+        result = run_command(f'runfile {_write_run_file(["g1 1", "g1 -1"])}')
+    finally:
+        microscope.software = software_before
+    assert 'Ran all' in result and 'restart' in result
+    with open(_newest_run_log_path()) as run_log:
+        assert '# warning: the application is running 0000000000' in run_log.read()
+
+
+def test_stage1_edge_calibration_through_a_bench_session_and_fit_session():
+    """The full stage 1 workflow as it is now run: 'session start', the four run files, 'session
+    end', then 'python -m filter_calibration fit --session <name>'. The fit finds the session's
+    runs by itself, reports into the session's output/ and every frame agrees with its log."""
+    bench = SimulatedFilterBench(band_row=500.0)
+    with _temporary_notebook() as notebook:
+        typed('session start headless edge')
+        folder = get_interface().bench_session
+        _run_stage1_edge_runs_on_a_simulated_bench(bench)
+        typed('session end')
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = filter_calibration_main(['fit', '--session', folder.name, '--notebook',
+                                              notebook, '--no-plots'])
+        assert status == 0
+        [report] = os.listdir(os.path.join(folder.output_directory, 'calibration_fit'))
+        with open(os.path.join(folder.output_directory, 'calibration_fit', report,
+                               'results.json')) as results_file:
+            results = json.load(results_file)
+    assert len(results['provenance']['run_logs']) == 4, 'the typed-commands log is not taken'
+    verdicts = {check['name']: check['verdict'] for check in results['gate_checks']}
+    assert verdicts['frames match their run logs'] == 'PASS'
+    assert 'FAIL' not in verdicts.values(), verdicts
 
 
 # ----------------------------------------------------------------------------

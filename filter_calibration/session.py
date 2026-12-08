@@ -22,9 +22,14 @@ Each acquire of a name takes the next index, so the k-th acquire of a name in a 
 logs read (in time order), is <name>_00000k. If a folder holds more indices than these logs
 acquired, older frames of the same name are present: the newest indices are taken and
 FramesFound says so.
+
+Frames that carry their identity (metadata['run'], run_frames.py) are checked against the log
+that names them: run, frame name, file index and the instrument state the log records before
+them. Any disagreement is listed in FramesFound.identity_disagreements (the gate check
+`frames match their run logs` reports it); frames without an identity (older ones) are counted,
+not judged.
 """
 
-import ast
 import glob
 import json
 import os
@@ -32,7 +37,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from wavelength_calibration.run_frames import find_run_frames_directory, is_inside_run_folder
+from wavelength_calibration.run_frames import (RunStateTracker, find_run_frames_directory,
+                                               identity_disagreements, is_inside_run_folder,
+                                               read_frame_identity)
 
 from .frame_names import parse_frame_name
 from .stages import STAGES
@@ -85,6 +92,8 @@ class FramesFound:
     unrecognised_names: list = field(default_factory=list)  # acquired, but not a stage 1 name
     missing_run_folders: list = field(default_factory=list)  # named by a log, but not found
     run_log_paths: list = field(default_factory=list)
+    frames_with_identity: int = 0                           # frames whose metadata says whose
+    identity_disagreements: list = field(default_factory=list)  # [(frame file, [what differs])]
 
 
 def read_run_log(path):
@@ -98,21 +107,6 @@ def read_run_log(path):
             if len(fields) >= 2:
                 entries.append((fields[0], fields[1], fields[2] if len(fields) > 2 else ''))
     return entries
-
-
-def _parse_number(text):
-    try:
-        return float(text)
-    except (TypeError, ValueError):
-        return None
-
-
-def _parse_motor_counts(text):
-    try:
-        counts = ast.literal_eval(text)
-    except (ValueError, SyntaxError):
-        return {}
-    return counts if isinstance(counts, dict) else {}
 
 
 def _frame_files_by_name(search_directory, skip_run_folders=False):
@@ -141,26 +135,21 @@ def _frame_search_directory(run_log_path, data_directory, found):
     return directory, False
 
 
-def read_session(run_log_paths, data_directory):
-    """FramesFound for these run logs (any order: they are read in time order)."""
+def read_session(run_log_paths, data_directory, identity_reader=read_frame_identity):
+    """FramesFound for these run logs (any order: they are read in time order).
+    identity_reader(frame path) -> the frame's identity dict or None (injected for tests)."""
     found = FramesFound(run_log_paths=list(run_log_paths))
     acquisitions = []
     for path in run_log_paths:
         search_directory, skips_run_folders = _frame_search_directory(path, data_directory, found)
-        motor_counts, triax_steps, slit_width_um, pending_name = {}, None, None, None
+        tracker = RunStateTracker()
         for time, command, result in read_run_log(path):
-            if command == 'allmotors':
-                motor_counts = _parse_motor_counts(result)
-            elif command == 'rg':
-                steps = _parse_number(result)
-                triax_steps = int(steps) if steps is not None else triax_steps
-            elif command == 'ren':
-                slit_width_um = _parse_number(result)
-            elif command.startswith('filename '):
-                pending_name = command.split(maxsplit=1)[1].strip()
-            elif command == 'acquire' and pending_name is not None:
-                acquisitions.append((time, pending_name, dict(motor_counts), triax_steps,
-                                     slit_width_um, path, search_directory, skips_run_folders))
+            if command == 'acquire' and tracker.pending_name is not None:
+                acquisitions.append((time, tracker.pending_name, dict(tracker.motor_counts),
+                                     tracker.triax_steps, tracker.slit_width_um, path,
+                                     search_directory, skips_run_folders))
+            else:
+                tracker.update(command, result)
     acquisitions.sort(key=lambda acquisition: acquisition[0])
 
     files_by_directory = {}
@@ -200,7 +189,25 @@ def read_session(run_log_paths, data_directory):
             frame_name=frame_name, index=file_position, motor_counts=motor_counts,
             triax_steps=triax_steps, slit_width_um=slit_width_um, acquired_at=time,
             run_log_path=path, frame_path=frame_path))
+    _check_frame_identities(found, identity_reader)
     return found
+
+
+def _check_frame_identities(found, identity_reader):
+    """Compare each found frame's identity with its log (see the module docstring)."""
+    for record in found.records:
+        if record.frame_path is None:
+            continue
+        identity = identity_reader(record.frame_path)
+        if identity is None:
+            continue
+        found.frames_with_identity += 1
+        state_in_log = {'motor_counts': record.motor_counts, 'triax_steps': record.triax_steps,
+                        'slit_width_um': record.slit_width_um}
+        disagreements = identity_disagreements(identity, record.run_log_path, record.name,
+                                               record.index, state_in_log)
+        if disagreements:
+            found.identity_disagreements.append((record.file_key, disagreements))
 
 
 @dataclass

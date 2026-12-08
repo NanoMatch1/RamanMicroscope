@@ -82,6 +82,9 @@ interactive prompt fails fast instead of hanging. Never add a bare
   then g2's pointing through a pinhole; run files, analysis, gates, report with provenance,
   apply (`python -m filter_calibration plan | fit | fit-g2`; pure, simulator-tested) — see
   `docs/how_to_calibrate.md`
+- `/bench_session/` bench sessions: the raman-notebook folder a session is written into as it
+  is taken (`session start/end` in the application, `fit --session`), the open-session record
+  and closing (manifest, masters, README) — see DECISIONS §9
 - `/explorations/` one-off analyses kept so notebook findings (RAM-F#) can be re-run (data not
   in git)
 - Findings (RAM-F#) and analyses of bench sessions (calibration, alignment, diagnostic data) live

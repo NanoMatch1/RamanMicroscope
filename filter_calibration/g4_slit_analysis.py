@@ -34,7 +34,8 @@ import numpy as np
 
 from wavelength_calibration.calibration_checks import PASS, WARN, CheckResult
 
-from .calibration_checks import check_frames_on_disk, run_registered_checks
+from .calibration_checks import (check_frame_identities, check_frames_on_disk,
+                                 run_registered_checks)
 from .frame_names import G4_SLIT_SCAN
 from .pinhole_scan import (PinholeScanSettings, centre_at_wavelength, fit_window, scan_light,
                            track_band)
@@ -199,6 +200,11 @@ def run_g4_checks(session_analysis, limits=G4CheckLimits()):
 @g4_slit_check('frames on disk')
 def check_g4_frames_on_disk(session_analysis, limits):
     return check_frames_on_disk(session_analysis, limits)
+
+
+@g4_slit_check('frames match their run logs')
+def check_g4_frame_identities(session_analysis, limits):
+    return check_frame_identities(session_analysis, limits)
 
 
 @g4_slit_check('window found in every scan')

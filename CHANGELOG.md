@@ -12,6 +12,25 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Bench sessions and frame identity (2026-12-09)
+
+- `session start <what>` / `session end` in the application: a bench session folder in
+  raman-notebook (`bench_sessions/<date>_<what>/`) that every run log, run frame and typed
+  command goes into while it is open; it survives a restart. `session end` writes the
+  manifest, the master calibrations the runs used and a README skeleton (DECISIONS §9).
+- `fit`, `manual`, `fit-g2` and `fit-g4` take `--session <name>` (the session's runs of that
+  kind, report into its `output/`, with a copy of the master used) and `--runs <time> ...` to
+  pick runs. Run logs given by path work as before.
+- Every frame saved by a run or in a session carries its identity in its metadata (`'run'`):
+  run, session, frame name, file index and the logged motor counts, TRIAX steps and slit. The
+  new gate `frames match their run logs` fails when a frame disagrees with its log; frames
+  without an identity add no line, so earlier reports are unchanged.
+- `runfile` and `session start` warn when the checkout is at another commit than the code
+  running (restart the application after a pull).
+- `bundle` is unchanged, for runs taken without a session; its helpers moved to
+  `bench_session/`.
+
+
 ## `plan`'s default centres stop at 920 nm (2026-12-08)
 
 - `python -m filter_calibration plan` no longer adds a 960 nm centre by default: 960 nm mid-chip

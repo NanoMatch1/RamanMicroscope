@@ -43,7 +43,20 @@ from the repository root.
             --session 2026-12-01_stage1-edge-<what> [--include data/s1ref_*]
         copies the session (run logs, their frames, the master calibration the logs record) into
         a new raman-notebook bench session folder, with a checksum manifest and a README
-        skeleton, and fits it there (bench_session_bundle.py). Commits nothing.
+        skeleton, and fits it there (bench_session_bundle.py). Commits nothing. For runs taken
+        without a bench session open; a bench session needs no bundling.
+
+A bench session (`session start <what>` in the application, bench_session/) already holds its
+run logs and frames, so `fit`, `manual`, `fit-g2` and `fit-g4` take it by name instead of logs:
+
+    python -m filter_calibration fit --session 2026-12-08_g1-g2
+        the session's edge runs (edge walk, single steps, repeatability, axis references of
+        either stage); the report goes into the session's output/calibration_fit/, with a copy
+        of the master calibration it used. fit-g2 takes the g2 pinhole scans (output/g2_fit/),
+        fit-g4 the g4 slit scans (output/g4_fit/)
+    python -m filter_calibration fit --session 2026-12-08_g1-g2 --runs 140154 131152
+        only the run logs whose names contain these (a run's start time, or any part of its
+        name): for two fits of one day on different runs. Each must match a log
 
 `fit`, `manual` and `fit-g2` save their plots unless --no-plots is given (for headless runs). They expand
 wildcards themselves (the Windows command prompt does not). Each run's frames are in the folder its
@@ -60,6 +73,7 @@ files; results.json records each file's SHA-256.
 import argparse
 import json
 import os
+import shutil
 import sys
 
 from wavelength_calibration.calibration_checks import any_failed
@@ -67,6 +81,9 @@ from wavelength_calibration.file_arguments import expand_file_arguments
 from wavelength_calibration.provenance import command_line_text
 
 from .analysis import AnalysisSettings, analyse_session
+from bench_session.folders import BenchSessionError, existing_session_folder, select_run_logs
+from bench_session.folders import notebook_directory as find_notebook_directory
+
 from .bench_session_bundle import (BundleError, choose_master, notebook_directory, plan_bundle,
                                    session_folder_for, write_bundle)
 from .calibration_checks import run_edge_checks
@@ -83,8 +100,9 @@ from .plots import save_all_plots
 from .promotion import apply_g2_offset, apply_proposed_calibration
 from .report import REPOSITORY_ROOT, new_report_directory, provenance, write_report
 from .run_files import (DEFAULT_G2_CENTRES_NM, DEFAULT_G4_CENTRES_NM, DEFAULT_OUTPUT_DIRECTORY,
-                        DEFAULT_TRIAX_CENTRES_NM, G2_SCAN_HALF_RANGE_STEPS, G2_SCAN_STEP,
-                        G4_SCAN_HALF_RANGE_STEPS, REPEATABILITY_CYCLES, write_all_run_files)
+                        DEFAULT_TRIAX_CENTRES_NM, EDGE_RUN_KINDS, G2_SCAN_HALF_RANGE_STEPS,
+                        G2_SCAN_STEP, G4_SCAN_HALF_RANGE_STEPS, REPEATABILITY_CYCLES,
+                        run_file_names, write_all_run_files)
 from .session import read_session
 from .stages import STAGES
 
@@ -93,16 +111,95 @@ DEFAULT_MASTER_PATH = os.path.join(REPOSITORY_ROOT, 'calibration',
                                    'master_calibration_microsteps_32.json')
 DEFAULT_BACKUP_DIRECTORY = os.path.join(REPOSITORY_ROOT, 'calibration', 'backup')
 DEFAULT_REPORT_DIRECTORY = os.path.join(REPOSITORY_ROOT, 'data', 'filter_calibration_reports')
+MASTER_COPY_IN_REPORT = 'master_calibration_used.json'
+
+
+def _run_kinds(belongs):
+    """The run log kinds (run file names without .txt) of either stage whose kind passes
+    belongs(kind): which runs of a bench session each analysis takes by default."""
+    return {os.path.splitext(file_name)[0] for stage in STAGES.values()
+            for kind, file_name in run_file_names(stage).items() if belongs(kind)}
+
+
+# subcommand: (run kinds it takes from a bench session, its report folder in output/)
+SESSION_ANALYSES = {
+    'fit': (_run_kinds(lambda kind: kind in EDGE_RUN_KINDS), 'calibration_fit'),
+    'manual': (_run_kinds(lambda kind: kind in EDGE_RUN_KINDS), 'calibration_fit'),
+    'fit-g2': (_run_kinds(lambda kind: kind.startswith('g2_pinhole')), 'g2_fit'),
+    'fit-g4': (_run_kinds(lambda kind: kind == 'g4_slit_scan'), 'g4_fit'),
+}
+
+
+def add_session_arguments(parser):
+    """Run logs, or a bench session by name, and where the frames and the report are."""
+    parser.add_argument('run_logs', nargs='*',
+                        help='the run logs (wildcards allowed); or give --session instead')
+    parser.add_argument('--session', metavar='YYYY-MM-DD_what', default=None,
+                        help='analyse this bench session of raman-notebook (its runs, its '
+                             'frames; the report goes into its output/)')
+    parser.add_argument('--runs', nargs='+', metavar='RUN', default=None,
+                        help="with --session: only the run logs whose names contain these "
+                             "(e.g. a run's start time 140154)")
+    parser.add_argument('--notebook', default=None,
+                        help='the raman-notebook checkout (default: RAMAN_NOTEBOOK_ROOT, else '
+                             'next to this repository)')
+    parser.add_argument('--data-directory', default=None,
+                        help='where the frames are (default: data/, or the session\'s '
+                             'data/raw/)')
+    parser.add_argument('--report-directory', default=None,
+                        help='where the report folder is made (default: '
+                             'data/filter_calibration_reports/, or the session\'s output/)')
+
+
+class InputError(Exception):
+    """Run logs or a session that cannot be analysed as asked (the message says why)."""
+
+
+def resolve_inputs(arguments):
+    """(run logs, data directory, report directory) from the run logs given or from
+    --session (the runs SESSION_ANALYSES gives the subcommand, or --runs). Raises InputError."""
+    if arguments.session:
+        if arguments.run_logs:
+            raise InputError('give run logs or --session, not both')
+        run_kinds, report_folder = SESSION_ANALYSES[arguments.subcommand]
+        try:
+            folder = existing_session_folder(find_notebook_directory(arguments.notebook),
+                                             arguments.session)
+            run_logs = select_run_logs(folder.run_log_paths(), run_kinds, arguments.runs)
+        except BenchSessionError as error:
+            raise InputError(str(error)) from error
+        if not run_logs:
+            raise InputError(f'bench session {arguments.session} has no run logs for '
+                             f'{arguments.subcommand}' + ('' if arguments.runs else
+                                                          ' (name them with --runs)'))
+        print(f'[session] {arguments.session}: {len(run_logs)} run logs: '
+              + ', '.join(os.path.basename(path) for path in run_logs))
+        return (run_logs, arguments.data_directory or folder.raw_directory,
+                arguments.report_directory or os.path.join(folder.output_directory,
+                                                           report_folder))
+    if arguments.runs:
+        raise InputError('--runs chooses runs of a bench session: give --session too')
+    run_logs = expand_file_arguments(arguments.run_logs)
+    if not run_logs:
+        raise InputError(f'No run logs match {arguments.run_logs}.' if arguments.run_logs
+                         else 'give the run logs, or --session')
+    return (run_logs, arguments.data_directory or DEFAULT_DATA_DIRECTORY,
+            arguments.report_directory or DEFAULT_REPORT_DIRECTORY)
+
+
+def keep_master_copy(arguments, report_directory, master_path):
+    """In a bench session, a copy of the master calibration the analysis started from goes
+    into its report folder, so the report re-runs after the master has changed."""
+    if arguments.session:
+        shutil.copy2(master_path, os.path.join(report_directory, MASTER_COPY_IN_REPORT))
 
 
 def add_edge_session_arguments(parser):
     """The arguments of the commands that analyse an edge session (fit and manual)."""
-    parser.add_argument('run_logs', nargs='+')
-    parser.add_argument('--data-directory', default=DEFAULT_DATA_DIRECTORY)
+    add_session_arguments(parser)
     parser.add_argument('--order', type=int, default=2, help='calibration polynomial order')
     parser.add_argument('--master', default=DEFAULT_MASTER_PATH)
     parser.add_argument('--backup-directory', default=DEFAULT_BACKUP_DIRECTORY)
-    parser.add_argument('--report-directory', default=DEFAULT_REPORT_DIRECTORY)
     parser.add_argument('--no-plots', action='store_true',
                         help='skip the plots (they are made by default), for headless runs')
     parser.add_argument('--apply', action='store_true',
@@ -195,11 +292,9 @@ def build_argument_parser():
                         help='say what would be copied, and write nothing')
 
     fit_g2 = subcommands.add_parser('fit-g2', help='analyse g2 pinhole scans from their run logs')
-    fit_g2.add_argument('run_logs', nargs='+')
-    for option, default in (('--data-directory', DEFAULT_DATA_DIRECTORY),
-                            ('--master', DEFAULT_MASTER_PATH),
-                            ('--backup-directory', DEFAULT_BACKUP_DIRECTORY),
-                            ('--report-directory', DEFAULT_REPORT_DIRECTORY)):
+    add_session_arguments(fit_g2)
+    for option, default in (('--master', DEFAULT_MASTER_PATH),
+                            ('--backup-directory', DEFAULT_BACKUP_DIRECTORY)):
         fit_g2.add_argument(option, default=default)
     fit_g2.add_argument('--no-plots', action='store_true',
                         help='skip the plot (made by default), for headless runs')
@@ -209,11 +304,8 @@ def build_argument_parser():
     fit_g4 = subcommands.add_parser(
         'fit-g4', help='analyse stage 2 g4 slit scans from their run logs (a measurement: '
                        'nothing to apply)')
-    fit_g4.add_argument('run_logs', nargs='+')
-    for option, default in (('--data-directory', DEFAULT_DATA_DIRECTORY),
-                            ('--master', DEFAULT_MASTER_PATH),
-                            ('--report-directory', DEFAULT_REPORT_DIRECTORY)):
-        fit_g4.add_argument(option, default=default)
+    add_session_arguments(fit_g4)
+    fit_g4.add_argument('--master', default=DEFAULT_MASTER_PATH)
     fit_g4.add_argument('--no-plots', action='store_true',
                         help='skip the plot (made by default), for headless runs')
     return parser
@@ -237,11 +329,12 @@ def fit_and_report(arguments, choose_manual_selections=None):
     """The edge session analysis shared by `fit` and `manual`: read the session, fit every frame
     (those named by choose_manual_selections(found, master, settings) -> {frame file key:
     ManualSelection} by hand), run the gates, write the report, optionally apply."""
-    run_logs = expand_file_arguments(arguments.run_logs)
-    if not run_logs:
-        print(f'No run logs match {arguments.run_logs}.')
+    try:
+        run_logs, data_directory, report_parent = resolve_inputs(arguments)
+    except InputError as error:
+        print(error)
         return 1
-    found = read_session(run_logs, arguments.data_directory)
+    found = read_session(run_logs, data_directory)
     with open(arguments.master) as master_file:
         master = json.load(master_file)
     settings = AnalysisSettings(calibration_order=arguments.order)
@@ -250,7 +343,8 @@ def fit_and_report(arguments, choose_manual_selections=None):
     session_analysis = analyse_session(found, master, settings,
                                        manual_selections=manual_selections)
     check_results = run_edge_checks(session_analysis)
-    report_directory = new_report_directory(arguments.report_directory)
+    report_directory = new_report_directory(report_parent)
+    keep_master_copy(arguments, report_directory, arguments.master)
     provenance_record = provenance(session_analysis, command_line_text('filter_calibration'), arguments.master)
     applied = None
     if arguments.apply:
@@ -318,16 +412,18 @@ def run_manual(arguments, reviewer=None):
 
 
 def run_fit_g2(arguments):
-    run_logs = expand_file_arguments(arguments.run_logs)
-    if not run_logs:
-        print(f'No run logs match {arguments.run_logs}.')
+    try:
+        run_logs, data_directory, report_parent = resolve_inputs(arguments)
+    except InputError as error:
+        print(error)
         return 1
-    found = read_session(run_logs, arguments.data_directory)
+    found = read_session(run_logs, data_directory)
     with open(arguments.master) as master_file:
         master = json.load(master_file)
     session_analysis = analyse_g2_session(found, master)
     check_results = run_g2_checks(session_analysis)
-    report_directory = new_report_directory(arguments.report_directory, prefix='stage1_g2')
+    report_directory = new_report_directory(report_parent, prefix='stage1_g2')
+    keep_master_copy(arguments, report_directory, arguments.master)
     provenance_record = provenance(session_analysis, command_line_text('filter_calibration'), arguments.master)
     applied = None
     if arguments.apply:
@@ -349,16 +445,18 @@ def run_fit_g2(arguments):
 
 def run_fit_g4(arguments):
     """Analyse stage 2 g4 slit scans (g4_slit_analysis.py): report only."""
-    run_logs = expand_file_arguments(arguments.run_logs)
-    if not run_logs:
-        print(f'No run logs match {arguments.run_logs}.')
+    try:
+        run_logs, data_directory, report_parent = resolve_inputs(arguments)
+    except InputError as error:
+        print(error)
         return 1
-    found = read_session(run_logs, arguments.data_directory)
+    found = read_session(run_logs, data_directory)
     with open(arguments.master) as master_file:
         master = json.load(master_file)
     session_analysis = analyse_g4_slit_session(found, master)
     check_results = run_g4_checks(session_analysis)
-    report_directory = new_report_directory(arguments.report_directory, prefix='stage2_g4')
+    report_directory = new_report_directory(report_parent, prefix='stage2_g4')
+    keep_master_copy(arguments, report_directory, arguments.master)
     provenance_record = provenance(session_analysis, command_line_text('filter_calibration'),
                                    arguments.master)
     print(write_g4_report(report_directory, session_analysis, check_results,

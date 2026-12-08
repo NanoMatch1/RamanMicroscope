@@ -31,9 +31,11 @@ The wavelength axis and the stage 1 edge follow the same pattern, and the ones s
 will follow it too:
 
 1. **Record.** Commands or run files take the data, and every frame and motor position is
-   saved along with the conditions it was taken in: run logs in `data/runfile_logs/` with each
-   run's frames in the folder `data/runfile_logs/<log name>/` beside it, line walks in
-   `data/calibration_line_walks/`.
+   saved along with the conditions it was taken in. With a bench session open (below), every
+   run log goes into the session's `data/raw/` with its frames in the folder of the same name
+   beside it; without one, into `data/runfile_logs/`. Each frame also records which run it
+   belongs to and the motor counts the log holds before it, and the analysis checks that the
+   two agree. Line walks go in `data/calibration_line_walks/`.
 2. **Fit offline, from the saved files.** The fit command reads only those files, so anyone can
    re-run it, on any computer, and get the same answer.
 3. **Gates.** Every fit runs a list of checks and prints PASS, WARN (usable, but look) or FAIL.
@@ -51,10 +53,36 @@ will follow it too:
 
 Send the report folder for review before applying.
 
-**Where the evidence goes.** The report folders are written inside this repository's `data/`
-(git-ignored, per machine). A session worth keeping becomes a bench session folder in the
-private `raman-notebook` (`bench_sessions/<date>_<what>/`), and findings cite that folder, not
-the reports in `data/`. For a stage 1 edge session, one command builds it:
+**Where the evidence goes: a bench session.** A session worth keeping is taken as a bench
+session: a folder of the private `raman-notebook` (`bench_sessions/<date>_<what>/`) that the
+application fills as you go, so nothing has to be found and copied afterwards. In the
+application:
+
+```
+session start <what>        opens raman-notebook/bench_sessions/<today>_<what>/
+...                         runfile, and anything typed (frames by hand: s1ref_*), as usual
+session end                 manifest, master calibrations, README skeleton
+```
+
+- Every `runfile` writes its log and frames into the session's `data/raw/`; typed commands and
+  the frames they take go into a typed-commands log there. `session` says which is open.
+- Start it before the first frame of the day. Two sessions on one day need two names;
+  `session start` with a name that exists resumes it (the full name for another day's).
+- The session stays open through a restart of the application. Restart after every pull:
+  `runfile` and `session start` warn when the code on disk is newer than the code running.
+- The analysis takes the session by name (`fit --session <name>`, below) and writes its report
+  into the session's `output/`, with a copy of the master calibration it started from.
+  `--runs <time> <time>` takes only those runs: for two fits of one day on different runs.
+- `session end` writes `data/manifest.sha256`, copies each master calibration the runs used
+  into `data/master_calibrations/` and writes a README skeleton (an existing README is kept).
+  It can be ended, resumed and ended again. Then complete the README and commit it with the
+  manifest, the masters and `output/` (the raw frames stay out of git).
+
+The notebook is found next to this repository, or where `RAMAN_NOTEBOOK_ROOT` says. Why it is
+built this way: DECISIONS section 9.
+
+Runs taken without a session open (in `data/runfile_logs/`) can still be copied into a session
+folder afterwards:
 
 ```
 python -m filter_calibration bundle data/runfile_logs/stage1_*_<YYYYMMDD>_*.txt \
@@ -66,9 +94,8 @@ manifest; copies the master calibration the run logs record (matched by its SHA-
 the bench PC's copy differs only in line endings); fits the session there into
 `output/calibration_fit/` (never applied); and writes a README skeleton to fill in. Frames typed
 by hand (`s1ref_*`, `s1laser_*`) are in no run log: add them with `--include`. It refuses a
-session folder that exists, and commits nothing: write the README, then commit it with the
-manifest, `data/run_logs.txt`, the master copy and `output/` (the raw frames stay out of git).
-The notebook is found next to this repository, or by `--notebook` / `RAMAN_NOTEBOOK_ROOT`.
+session folder that exists, and commits nothing. A date wildcard takes every run of that day,
+repeats included: name the logs one by one when a run was repeated.
 
 ## 1. Wavelength axis (TRIAX + PIXIS)
 
@@ -173,26 +200,33 @@ TRIAX steps. To reuse an existing walk's positions, `plan --triax-positions-from
 data/runfiles/stage1_edge_walk.txt`. The gate check `frames without an axis reference` names
 any frame left uncorrected.
 
-Then, in the application, with the reference frames of step 0 taken by hand first:
+Then, in the application, with the reference frames of step 0 taken by hand first (after
+`session start`, so they are in the session too):
 
 ```
+session start stage1-edge
 runfile data/runfiles/stage1_edge_walk.txt          halogen, ~500 um
 runfile data/runfiles/stage1_single_steps.txt
 runfile data/runfiles/stage1_repeatability.txt
 runfile data/runfiles/stage1_axis_references.txt    Ar-Hg, slit ~50 um
+session end
 ```
 
-Then analyse, from the session's run logs (put the session's date in the pattern):
+Then analyse the session (its edge walk, single steps, repeatability and axis references;
+the g2 pinhole scans are `fit-g2`'s):
 
 ```
-python -m filter_calibration fit data/runfile_logs/stage1_*_<YYYYMMDD>_*.txt
-python -m filter_calibration fit <the same logs> --apply
+python -m filter_calibration fit --session <YYYY-MM-DD>_stage1-edge
+python -m filter_calibration fit --session <YYYY-MM-DD>_stage1-edge --apply
+python -m filter_calibration fit --session <name> --runs 140154 131152     chosen runs only
 ```
 
-To keep the session as evidence, bundle it into the notebook (`bundle`, under "Where the
-evidence goes" above).
+The report goes into the session's `output/calibration_fit/`. Runs taken without a session:
+`fit data/runfile_logs/stage1_*_<YYYYMMDD>_*.txt` (every stage 1 run of that day).
 
-**Reading the result.** The report folder is `data/filter_calibration_reports/stage1_edge_<time>/`.
+**Reading the result.** The report folder is the session's
+`output/calibration_fit/stage1_edge_<time>/` (without a session,
+`data/filter_calibration_reports/stage1_edge_<time>/`).
 Read the gates first. The calibration plot shows each run's residuals against the fit: the walk,
 single steps and repeatability should all lie on it. The full list of what the report holds is
 in section 5 of the stage 1 edge guide.
@@ -207,8 +241,8 @@ in section 5 of the stage 1 edge guide.
 report's edge fits show them) can be fitted by hand:
 
 ```
-python -m filter_calibration manual data/runfile_logs/stage1_*_<YYYYMMDD>_*.txt
-python -m filter_calibration manual <the same logs> --overrides <report folder>/manual_selections.json
+python -m filter_calibration manual --session <name>
+python -m filter_calibration manual --session <name> --overrides <report folder>/manual_selections.json
 ```
 
 The window shows every fit and flags the doubtful ones; for a frame you choose the band's rows
@@ -263,7 +297,7 @@ whenever anything between stage 2's entrance and the CCD changes (the relay mirr
 periscope, the TRIAX or the camera). Two ways to measure it:
 - **The g2 aperture scan.** g2 alone is scanned across the closed-down irises (or a pinhole on
   the same axis), with the lamp at the sample: `stage1_g2_pinhole_stage2.txt`, then
-  `python -m filter_calibration fit-g2` (stage 1 edge guide, section 4 step 4). It reports g2's
+  `python -m filter_calibration fit-g2 --session <name>` (stage 1 edge guide, section 4 step 4). It reports g2's
   offset, the rows per g2 step and the target row (the band's row with g2 centred).
 - **Any stage 2 session.** For stage 2's calibration the lamp sits before stage 2, aligned
   through the same irises, so its band row is the target row directly, with no g2 scan. Every
@@ -343,12 +377,15 @@ runfile data/runfiles/stage2_edge_walk.txt          lamp before stage 2, slit in
 runfile data/runfiles/stage2_single_steps.txt
 runfile data/runfiles/stage2_repeatability.txt
 runfile data/runfiles/stage2_axis_references.txt    Ar-Hg, slit ~50 um
-python -m filter_calibration fit data/runfile_logs/stage2_*_<YYYYMMDD>_*.txt
 runfile data/runfiles/stage2_g4_slit_scan.txt       halogen, TRIAX slit ~50 um
-python -m filter_calibration fit-g4 data/runfile_logs/stage2_g4_slit_scan_<YYYYMMDD>_*.txt
+python -m filter_calibration fit --session <name>
+python -m filter_calibration fit-g4 --session <name>
 ```
 
-`fit` leaves the g4 slit scan's frames out, so a wildcard that catches its log does no harm.
+With a bench session open (`session start stage2-edge` first, `session end` after), `fit`
+takes the session's edge runs and `fit-g4` its slit scans. Without one, give the logs:
+`fit data/runfile_logs/stage2_*_<YYYYMMDD>_*.txt`; `fit` leaves the g4 slit scan's frames out,
+so a wildcard that catches its log does no harm.
 
 The walk steps g3 from -4 to +4 round `sm <centre>` (g4 following at the master's pairing),
 with open and closed frames at +/-30 steps; `fit` reads the stage from the frames' names and

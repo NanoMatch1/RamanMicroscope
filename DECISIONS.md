@@ -226,3 +226,50 @@ periscope, so the band does not move with g4: the scan reports its rows per g4 s
 **Where:** `filter_calibration/stages.py`, `calibration_checks.py` (`check_fit_residual`),
 `g4_slit_analysis.py`, `g4_slit_report.py`, `run_files.py` (`g4_slit_scan_lines`),
 `frame_names.py` (`G4_SLIT_SCAN`).
+
+## §9 A bench session is filled as it is taken; frames carry their own identity
+
+**Decision:** `session start <what>` in the application opens a folder of the private
+raman-notebook (`bench_sessions/<date>_<what>/`), and until `session end` every run log, every
+run's frames and every typed command (with the frames it takes) are written into its
+`data/raw/`. The analysis takes the session by name (`fit`, `manual`, `fit-g2`, `fit-g4
+--session <name>`), chooses the runs it needs by their run file (edge runs, pinhole scans, slit
+scans; `--runs` picks by run time instead) and writes its report into the session's `output/`
+with a copy of the master calibration it started from. `session end` writes the manifest, the
+master calibrations the logs record and a README skeleton. The open session is recorded on disk
+and resumed when the application restarts. Every frame saved in a run or a session also carries
+its identity in its metadata (`'run'`: run, bench session, frame name, file index, and the motor
+counts, TRIAX steps and slit the log holds before it); the analysis compares it with the log
+that names the frame, and the gate `frames match their run logs` fails on any disagreement.
+`runfile` and `session start` warn when the checkout on disk is at another commit than the code
+running.
+
+**Why:** on 2026-12-08 a session's frames were found in the old shared layout (`data/<frame
+name>/`), most likely saved by an application started before the run-folder code (§3's run
+folders, 2026-12-07) was pulled; nothing said so. Two runs of the same run file then shared frame
+names, a later copy step had to tell them apart by hand, and the date wildcard of `fit` and
+`bundle` (`stage1_*_<date>_*.txt`) took both. Copying each session into the notebook afterwards
+also meant finding frames on the bench PC and moving them by remote desktop, and the fit in the
+notebook was a re-run, not the fit that was applied. Writing into the session as it is taken
+removes the copy step; selecting runs by name and time removes the wildcard; an identity in the
+frame makes a misplaced frame detectable wherever it ends up; the code warning catches the
+cause seen on 2026-12-08.
+
+**Checked:** the identity check adds no report line for frames without an identity, and the
+three sessions with raw data on hand (2026-11-23, 11-25, 12-04) give identical `results.json`
+(provenance aside) and `report.txt` before and after the change. The file format is unchanged:
+the identity is one more key in the metadata JSON every frame already holds.
+
+**Rejected alternatives:** a run ID in every frame's file name (breaks every reader of
+`<name>_<index>.npz`, and the run folder already makes paths unique; the identity travels with
+the file instead); keeping `bundle` as the only route (the copy step and the wildcard are what
+failed); sessions in a data folder outside the notebook (a pointer to keep in step, and one more
+place to explain); including the typed-commands log in `fit` by default (it would add frames
+the fit never read before: name it with `--runs`); refusing to run with stale code (a warning in
+the log and the result is enough, and a bench run should not be blocked by a version check).
+
+**Where:** `bench_session/` (folders, open-session record, closing),
+`wavelength_calibration/run_frames.py` (`RunLogWriter`, `RunStateTracker`, frame identity),
+`interface_run_me.py` (`session`, `run_typed_command`, `runfile`),
+`acquisitioncontrol/acqcontrol.py` (`frame_identity_provider`), `filter_calibration/session.py`,
+`calibration_checks.py` (`check_frame_identities`), `__main__.py` (`--session`, `--runs`).

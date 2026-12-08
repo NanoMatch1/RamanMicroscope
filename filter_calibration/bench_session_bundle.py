@@ -37,51 +37,39 @@ it.
 """
 
 import glob
-import hashlib
 import os
-import re
 import shutil
 import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
 
+from bench_session.closing import (file_sha256, find_file_with_sha256, recorded_master_sha256,
+                                   write_manifest)
+from bench_session.folders import SESSION_NAME_PATTERN, BenchSessionError
+from bench_session.folders import notebook_directory as find_notebook_directory
 from wavelength_calibration.run_frames import read_data_folder
 
 from .report import REPOSITORY_ROOT
 
-SESSION_NAME_PATTERN = re.compile(r'^\d{4}-\d{2}-\d{2}_[a-z0-9][a-z0-9-]*$')
-MASTER_HEADER_PATTERN = re.compile(r'^#\s*master calibration:.*\(SHA-256 ([0-9a-f]{64})\)')
 MASTER_COPY_NAME = 'master_calibration_at_session.json'
 RUN_LOG_LIST_NAME = 'run_logs.txt'
-MANIFEST_NAME = 'manifest.sha256'
 MASTER_CALIBRATION_PATH = os.path.join(REPOSITORY_ROOT, 'calibration',
                                        'master_calibration_microsteps_32.json')
 MASTER_BACKUP_DIRECTORY = os.path.join(REPOSITORY_ROOT, 'calibration', 'backup')
 
 
-class BundleError(Exception):
+class BundleError(BenchSessionError):
     """A bundle that cannot be made as asked (the reason is the message)."""
 
 
-def file_sha256(path):
-    digest = hashlib.sha256()
-    with open(path, 'rb') as opened:
-        for block in iter(lambda: opened.read(1 << 20), b''):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def notebook_directory(given=None, environment=os.environ):
-    """The raman-notebook checkout: `given`, else RAMAN_NOTEBOOK_ROOT, else next to this
-    repository. Raises BundleError if it has no bench_sessions/ folder."""
-    directory = given or environment.get('RAMAN_NOTEBOOK_ROOT') or \
-        os.path.join(os.path.dirname(REPOSITORY_ROOT), 'raman-notebook')
-    directory = os.path.abspath(os.path.expanduser(directory))
-    if not os.path.isdir(os.path.join(directory, 'bench_sessions')):
-        raise BundleError(f'no raman-notebook with a bench_sessions/ folder at {directory}: '
-                          'pass --notebook or set RAMAN_NOTEBOOK_ROOT')
-    return directory
+    """The raman-notebook checkout (bench_session.folders.notebook_directory). Raises
+    BundleError if it has no bench_sessions/ folder."""
+    try:
+        return find_notebook_directory(given, environment)
+    except BenchSessionError as error:
+        raise BundleError(str(error)) from error
 
 
 def session_folder_for(notebook, session_name):
@@ -96,29 +84,6 @@ def session_folder_for(notebook, session_name):
 
 
 # ---------------------------------------------------------------------------- the master in use
-
-def line_ending_variants_sha256(path):
-    """{SHA-256 of the file as it is, with LF line endings, with CRLF line endings}: a git
-    checkout on Windows has CRLF where this one has LF, so the same calibration hashes
-    differently on the bench PC."""
-    with open(path, 'rb') as opened:
-        data = opened.read()
-    as_lf = data.replace(b'\r\n', b'\n')
-    return {hashlib.sha256(variant).hexdigest() for variant in
-            (data, as_lf, as_lf.replace(b'\n', b'\r\n'))}
-
-
-def recorded_master_sha256(run_log_path):
-    """The master calibration SHA-256 the run log's header records, or None."""
-    with open(run_log_path) as run_log:
-        for line in run_log:
-            if not line.startswith('#'):
-                return None
-            match = MASTER_HEADER_PATTERN.match(line.strip())
-            if match:
-                return match.group(1)
-    return None
-
 
 @dataclass
 class MasterChoice:
@@ -153,14 +118,14 @@ def choose_master(run_log_paths, given_master=None, candidate_paths=None):
         candidate_paths = [MASTER_CALIBRATION_PATH] + sorted(
             glob.glob(os.path.join(MASTER_BACKUP_DIRECTORY, '*.json')))
     if wanted is not None:
-        for path in candidate_paths:
-            if os.path.isfile(path) and file_sha256(path) == wanted:
-                return MasterChoice(path, wanted, True, recorded, '; '.join(notes))
-        for path in candidate_paths:
-            if os.path.isfile(path) and wanted in line_ending_variants_sha256(path):
-                notes.append('the recorded SHA-256 matches this file with its line endings '
-                             'changed (a Windows checkout): same content')
-                return MasterChoice(path, file_sha256(path), True, recorded, '; '.join(notes))
+        found = find_file_with_sha256(wanted, candidate_paths)
+        if found is not None and found[1]:
+            return MasterChoice(found[0], wanted, True, recorded, '; '.join(notes))
+        if found is not None:
+            notes.append('the recorded SHA-256 matches this file with its line endings '
+                         'changed (a Windows checkout): same content')
+            return MasterChoice(found[0], file_sha256(found[0]), True, recorded,
+                                '; '.join(notes))
         notes.append(f'no file in calibration/ or its backups has the recorded SHA-256 '
                      f'{wanted[:12]}: the current master was copied instead')
     else:
@@ -237,20 +202,6 @@ def plan_bundle(found, data_directory, include_paths=()):
 
 
 # ---------------------------------------------------------------------------- writing it
-
-def write_manifest(session_folder):
-    """data/manifest.sha256 for data/raw as it is now: '<sha256>  <path>', paths relative to
-    data/raw with '/' separators, sorted (the notebook's check_manifest reads it)."""
-    raw_directory = os.path.join(session_folder, 'data', 'raw')
-    lines = []
-    for path in sorted(_files_under(raw_directory)):
-        relative = os.path.relpath(path, raw_directory).replace(os.sep, '/')
-        lines.append(f'{file_sha256(path)}  {relative}')
-    manifest_path = os.path.join(session_folder, 'data', MANIFEST_NAME)
-    with open(manifest_path, 'w') as manifest:
-        manifest.write('\n'.join(sorted(lines, key=lambda line: line.split('  ', 1)[1])) + '\n')
-    return manifest_path, len(lines)
-
 
 def readme_skeleton(session_name, plan, master_choice, fit_report_name):
     """The session README to be written, in the order the notebook's conventions ask for."""

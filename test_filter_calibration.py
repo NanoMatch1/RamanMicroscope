@@ -56,12 +56,16 @@ class RunFilePlayer:
     """Plays run file lines as the application would, for the commands the run files use."""
 
     def __init__(self, bench, data_directory, log_directory, master, slit_width_um=500,
-                 use_run_folders=False, stage=STAGE_1):
+                 use_run_folders=False, stage=STAGE_1, with_identity=False):
         """use_run_folders: save each log's frames in its own run folder and name it in the log's
         header, as `runfile` does; otherwise in data_directory/<frame name>/ with no header line,
-        as the logs from before run folders existed."""
+        as the logs from before run folders existed. with_identity: each frame carries its
+        identity (metadata 'run'), as frames saved since 2026-12-09 do."""
         self.bench, self.data_directory, self.log_directory = bench, data_directory, log_directory
         self.use_run_folders = use_run_folders
+        self.with_identity = with_identity
+        self.tracker = run_frames.RunStateTracker()
+        self.run_id = None
         self.frames_directory = data_directory
         self.master = master
         self.stage = stage          # whose edge and follower motors the bench reads
@@ -76,6 +80,8 @@ class RunFilePlayer:
 
     def play(self, lines, log_name):
         log_path = os.path.join(self.log_directory, log_name)
+        self.run_id = run_frames.run_folder_name(log_path)
+        self.tracker = run_frames.RunStateTracker()
         if self.use_run_folders:
             self.frames_directory = run_frames.run_frames_directory(log_path)
         with open(log_path, 'w') as log:
@@ -86,6 +92,7 @@ class RunFilePlayer:
                 if not line.strip() or line.startswith('#'):
                     continue
                 result = self._run(line.strip())
+                self.tracker.update(line.strip(), f'{result}')
                 self.clock += 1
                 log.write(f'2026-12-01T10:{self.clock // 60:02d}:{self.clock % 60:02d}\t{line}\t'
                           f'{result}\n')
@@ -128,6 +135,9 @@ class RunFilePlayer:
                                  self.triax_steps(), image_height=IMAGE_HEIGHT,
                                  follower_count=self.motor_counts[self.stage.follower_motor])
         metadata = {'_current_parameters': {'acquisition_time': 1.0, 'filename': name}}
+        if self.with_identity:
+            metadata['run'] = run_frames.frame_identity(self.run_id, None, name, index,
+                                                        self.tracker.state())
         # uncompressed: np.load reads it the same, and compressing noise took a third of the
         # time of a simulated session
         np.savez(os.path.join(folder, f'{name}_{index:06d}.npz'), image=image,
@@ -1921,3 +1931,194 @@ def test_fit_leaves_the_g4_slit_scan_frames_out(workspace):
     assert with_scan.calibration.coefficients == pytest.approx(without.calibration.coefficients)
     assert all(frame.result is None for frame in with_scan.frames
                if frame.record.frame_name.kind == frame_names.G4_SLIT_SCAN)
+
+
+# ---------------------------------------------------------------------------- frame identity
+
+def play_identified_session(workspace, bench):
+    """A small session saved as `runfile` saves it now: run folders, frames carrying identity."""
+    master = load_master()
+    player = RunFilePlayer(bench, workspace['data'], workspace['logs'], master,
+                           use_run_folders=True, with_identity=True)
+    pair_at = lambda centre: run_files.GratingPair(
+        run_files.follower_steps_per_edge_step(master, centre))
+    walk = player.play(run_files.edge_walk_lines((760, 800, 840), CHIP_PLACEMENT, pair_at,
+                                                 exposure_seconds=1.0),
+                       'stage1_edge_walk_20261209_100000.txt')
+    bench.lamp, player.slit_width_um = ARGON_MERCURY, 50
+    axis = player.play(run_files.axis_reference_lines((760, 800, 840), CHIP_PLACEMENT),
+                       'stage1_axis_references_20261209_101000.txt')
+    bench.lamp, player.slit_width_um = HALOGEN, 500
+    return [walk, axis]
+
+
+def test_the_log_writer_and_the_reader_agree_on_every_frame(workspace):
+    """RunLogWriter (what `runfile` writes through) records commands as the analysis reads them,
+    and the identity it gives a frame is the one read_session expects for it."""
+    log_path = os.path.join(workspace['logs'], 'probe_20261209_090000.txt')
+    with run_frames.RunLogWriter(log_path, ['run file: probe.txt'], 'sess',
+                                 clock=lambda: '2026-12-09T09:00:00') as writer:
+        writer.record('allmotors', {'g1': 4, 'g2': -4})
+        writer.record('rg', 102684)
+        writer.record('ren', 500.0)
+        writer.record('filename s1ref_probe', None)
+        folder = os.path.join(writer.frames_directory, 's1ref_probe')
+        os.makedirs(folder)
+        identity = writer.identity_for_frame('s1ref_probe', 0)
+        np.savez(os.path.join(folder, 's1ref_probe_000000.npz'), image=np.zeros((2, 2)),
+                 wavelength=np.zeros(2), metadata=json.dumps({'run': identity}))
+        writer.record('acquire', None)
+    with open(log_path) as log:
+        header = [line for line in log if line.startswith('#')]
+    assert header == ['# run file: probe.txt\n', '# data folder: probe_20261209_090000\n',
+                      '# bench session: sess\n']
+    assert identity['state_in_log'] == {'motor_counts': {'g1': 4, 'g2': -4},
+                                        'triax_steps': 102684, 'slit_width_um': 500.0}
+    found = read_session([log_path], workspace['data'])
+    assert found.frames_with_identity == 1 and not found.identity_disagreements
+    assert run_frames.read_frame_identity(found.records[0].frame_path)['bench_session'] == 'sess'
+
+
+def test_frames_carrying_identity_pass_and_older_frames_add_no_gate_line(workspace):
+    """The gate reports only on frames that carry an identity: a session from before has no
+    'frames match their run logs' line, so its report is unchanged."""
+    bench = SimulatedFilterBench(**SMALL_BENCH)
+    identified = analyse(workspace, play_identified_session(workspace, bench))
+    assert identified.frames_found.frames_with_identity == len(
+        [record for record in identified.frames_found.records if record.frame_path])
+    assert verdicts(run_edge_checks(identified))['frames match their run logs'] == PASS
+
+    older = os.path.join(workspace['reports'], 'older')
+    for name in ('data', 'logs'):
+        os.makedirs(os.path.join(older, name))
+    old_session = analyse({'data': os.path.join(older, 'data')}, play_session(
+        {'data': os.path.join(older, 'data'), 'logs': os.path.join(older, 'logs')},
+        SimulatedFilterBench(**SMALL_BENCH), with_steps=False, with_repeatability=False))
+    assert old_session.frames_found.frames_with_identity == 0
+    assert 'frames match their run logs' not in verdicts(run_edge_checks(old_session))
+
+
+def test_a_frame_copied_into_another_run_fails_the_identity_gate(workspace):
+    """The 2026-12-08 risk: a frame of one run sitting where another run's frame of the same name
+    should be. Its identity names the other run, and the gate fails (apply refuses)."""
+    bench = SimulatedFilterBench(**SMALL_BENCH)
+    logs = play_identified_session(workspace, bench)
+    walk_folder = os.path.splitext(logs[0])[0]
+    axis_folder = os.path.splitext(logs[1])[0]
+    walk_frame = sorted(glob.glob(os.path.join(walk_folder, '*', '*.npz')))[0]
+    axis_frame = sorted(glob.glob(os.path.join(axis_folder, '*', '*.npz')))[0]
+    shutil.copy(walk_frame, axis_frame)
+    session_analysis = analyse(workspace, logs)
+    [(file_key, disagreements)] = session_analysis.frames_found.identity_disagreements
+    assert file_key == os.path.basename(axis_frame)[:-4]
+    assert any('run' in text and 'stage1_edge_walk_20261209_100000' in text
+               for text in disagreements)
+    assert verdicts(run_edge_checks(session_analysis))['frames match their run logs'] == FAIL
+
+
+# ---------------------------------------------------------------------------- bench sessions
+
+from bench_session import closing as session_closing  # noqa: E402
+from bench_session import folders as session_folders  # noqa: E402
+
+
+def test_session_names_take_the_date_unless_given_one():
+    import datetime
+    today = datetime.date(2026, 12, 9)
+    assert session_folders.session_name(['g1-g2'], today) == '2026-12-09_g1-g2'
+    assert session_folders.session_name(['G1', 'g2', 'attempt'], today) == \
+        '2026-12-09_g1-g2-attempt'
+    assert session_folders.session_name(['2026-12-08_g1-g2'], today) == '2026-12-08_g1-g2'
+    for words in ([], ['g1_g2'], ['g1/g2']):
+        with pytest.raises(session_folders.BenchSessionError):
+            session_folders.session_name(words, today)
+
+
+def test_run_selection_by_kind_and_by_run_id():
+    logs = ['/s/stage1_edge_walk_20261208_140154.txt', '/s/stage1_edge_walk_20261208_160000.txt',
+            '/s/stage1_axis_references_20261208_131152.txt',
+            '/s/stage1_g2_pinhole_stage2_20261208_142056.txt',
+            '/s/typed_commands_20261208_130000.txt']
+    by_kind = session_folders.select_run_logs(logs, {'stage1_edge_walk',
+                                                     'stage1_axis_references'})
+    assert [os.path.basename(path) for path in by_kind] == [
+        'stage1_edge_walk_20261208_140154.txt', 'stage1_edge_walk_20261208_160000.txt',
+        'stage1_axis_references_20261208_131152.txt']
+    assert len(session_folders.select_run_logs(logs)) == 4, 'typed commands are never default'
+    chosen = session_folders.select_run_logs(logs, {'stage1_edge_walk'}, ['140154', '131152'])
+    assert [os.path.basename(path) for path in chosen] == [
+        'stage1_edge_walk_20261208_140154.txt', 'stage1_axis_references_20261208_131152.txt']
+    assert session_folders.select_run_logs(logs, None, ['typed']) == [logs[-1]]
+    with pytest.raises(session_folders.BenchSessionError, match='--runs 14015x'):
+        session_folders.select_run_logs(logs, None, ['140154', '14015x'])
+
+
+def make_notebook(workspace):
+    notebook = os.path.join(workspace['reports'], 'raman-notebook')
+    os.makedirs(os.path.join(notebook, 'bench_sessions'))
+    return notebook
+
+
+def test_closing_a_session_writes_the_manifest_the_masters_and_keeps_a_readme(workspace):
+    notebook = make_notebook(workspace)
+    folder = session_folders.session_folder(notebook, '2026-12-09_probe')
+    os.makedirs(folder.raw_directory)
+    master_lf = os.path.join(workspace['calibration'], 'master.json')
+    with open(master_lf, 'wb') as master_file:
+        master_file.write(b'{\n "a": 1\n}\n')
+    crlf_sha = __import__('hashlib').sha256(b'{\r\n "a": 1\r\n}\r\n').hexdigest()
+    log_path = os.path.join(folder.raw_directory, 'stage1_edge_walk_20261209_100000.txt')
+    with open(log_path, 'w') as log:
+        log.write(f'# master calibration: C:\\x\\master.json (SHA-256 {crlf_sha})\n'
+                  '2026-12-09T10:00:00\tacquire\tNone\n')
+    os.makedirs(os.path.join(folder.raw_directory, 'stage1_edge_walk_20261209_100000', 'a'))
+    with open(os.path.join(folder.raw_directory, 'stage1_edge_walk_20261209_100000', 'a',
+                           'a_000000.npz'), 'wb') as frame:
+        frame.write(b'frame')
+    lines = session_closing.close_session(folder, [master_lf])
+    assert any('same content, other line endings' in line for line in lines)
+    assert os.path.isfile(os.path.join(folder.data_directory, 'master_calibrations',
+                                       f'{crlf_sha[:12]}.json'))
+    with open(os.path.join(folder.data_directory, 'manifest.sha256')) as manifest:
+        manifest_paths = [line.split('  ', 1)[1].strip() for line in manifest]
+    assert manifest_paths == ['stage1_edge_walk_20261209_100000.txt',
+                              'stage1_edge_walk_20261209_100000/a/a_000000.npz']
+    readme_path = os.path.join(folder.path, 'README.md')
+    with open(readme_path) as readme:
+        text = readme.read()
+    assert '| `stage1_edge_walk_20261209_100000.txt` | 10:00:00 | 1 |' in text
+    assert 'fit --session 2026-12-09_probe' in text
+    with open(readme_path, 'w') as readme:
+        readme.write('written by hand')
+    session_closing.close_session(folder, [master_lf])
+    with open(readme_path) as readme:
+        assert readme.read() == 'written by hand'
+
+
+def test_fit_takes_a_bench_session_by_name_and_reports_into_it(workspace):
+    """`fit --session`: the session's edge runs from data/raw/, the report and a copy of the
+    master in output/calibration_fit/; --runs narrows it; the errors say what to give."""
+    notebook = make_notebook(workspace)
+    folder = session_folders.session_folder(notebook, '2026-12-09_probe')
+    os.makedirs(folder.raw_directory)
+    play_identified_session({'data': folder.raw_directory, 'logs': folder.raw_directory},
+                            SimulatedFilterBench(**SMALL_BENCH))
+    with open(os.path.join(folder.raw_directory, 'typed_commands_20261209_090000.txt'),
+              'w') as typed:
+        typed.write('# data folder: typed_commands_20261209_090000\n')
+    common = ['--session', folder.name, '--notebook', notebook, '--no-plots']
+    assert filter_calibration_main(['fit', *common]) == 0
+    [report] = glob.glob(os.path.join(folder.output_directory, 'calibration_fit', 'stage1_edge_*'))
+    assert os.path.isfile(os.path.join(report, 'master_calibration_used.json'))
+    with open(os.path.join(report, 'results.json')) as results_file:
+        results = json.load(results_file)
+    assert sorted(os.path.basename(path) for path in results['provenance']['run_logs']) == [
+        'stage1_axis_references_20261209_101000.txt', 'stage1_edge_walk_20261209_100000.txt']
+    assert {check['name']: check['verdict'] for check in results['gate_checks']}[
+        'frames match their run logs'] == PASS
+
+    assert filter_calibration_main(['fit', *common, '--runs', '100000']) == 0
+    assert filter_calibration_main(['fit', *common, '--runs', '235959']) == 1
+    assert filter_calibration_main(['fit', '--runs', '100000', '--no-plots']) == 1
+    assert filter_calibration_main(['fit', 'x.txt', *common]) == 1
+    assert filter_calibration_main(['fit-g2', *common]) == 1, 'no pinhole runs in it'

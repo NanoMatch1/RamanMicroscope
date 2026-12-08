@@ -14,7 +14,8 @@ from dataclasses import dataclass
 
 from wavelength_calibration.calibration_checks import FAIL, PASS, WARN, CheckResult
 
-from .calibration_checks import check_frames_on_disk, run_registered_checks
+from .calibration_checks import (check_frame_identities, check_frames_on_disk,
+                                 run_registered_checks)
 from .g2_analysis import CROSS_CHECK_PINHOLE, REFERENCE_PINHOLE
 
 G2_CHECK_REGISTRY = []
@@ -55,6 +56,11 @@ def _label(scan):
 @g2_pointing_check('frames on disk')
 def check_g2_frames_on_disk(session_analysis, limits):
     return check_frames_on_disk(session_analysis, limits)
+
+
+@g2_pointing_check('frames match their run logs')
+def check_g2_frame_identities(session_analysis, limits):
+    return check_frame_identities(session_analysis, limits)
 
 
 @g2_pointing_check('scans found')

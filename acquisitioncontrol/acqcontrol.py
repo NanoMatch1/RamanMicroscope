@@ -12,6 +12,7 @@ import traceback
 from PyQt5.QtCore import QObject, pyqtSignal
 # from ..instruments.instrument_base import heartbeat
 from instruments.util_decorators import heartbeat
+from wavelength_calibration.run_frames import FRAME_IDENTITY_KEY
 
 
 def average_frames(frames):
@@ -340,8 +341,12 @@ class AcquisitionControl(QObject):
         self.acquisitionControlDir = interface.microscope.acquisitionControlDir
 
         # Where frames are saved instead of the data directory, while `runfile` runs (the run's
-        # own folder beside its log, wavelength_calibration/run_frames.py); None outside a run.
+        # own folder beside its log, wavelength_calibration/run_frames.py) or a bench session is
+        # open (its typed-commands folder); None otherwise.
         self.frame_directory_override = None
+        # frame_identity_provider(frame name, file index) -> the frame's identity, saved in its
+        # metadata under 'run' (run_frames.FRAME_IDENTITY_KEY); set by the same owners.
+        self.frame_identity_provider = None
 
 
         # define the command hierarchy for the scan here
@@ -892,11 +897,17 @@ class AcquisitionControl(QObject):
         if not os.path.exists(os.path.dirname(file_path)):
             os.makedirs(os.path.dirname(file_path))
 
+        metadata = self.metadata
+        if self.frame_identity_provider is not None:
+            try:
+                metadata[FRAME_IDENTITY_KEY] = self.frame_identity_provider(filename, scan_index)
+            except Exception as error:  # a missing identity must not stop the save
+                metadata[FRAME_IDENTITY_KEY] = {'error': f"identity not recorded: {error}"}
         np.savez_compressed(
             file_path,
             image=image_data,
             wavelength=wavelength_axis,
-            metadata=json.dumps(self.metadata)
+            metadata=json.dumps(metadata)
         )
 
         self.spectrum_ready.emit(image_data, wavelength_axis)

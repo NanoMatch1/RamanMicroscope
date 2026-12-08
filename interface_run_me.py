@@ -21,7 +21,12 @@ from pixisspec.pixiscam import PIXISCamera
 from logging_utils import LoggerInterface
 import command_file
 from wavelength_calibration import run_frames
-from wavelength_calibration.provenance import software_version_text
+from wavelength_calibration.provenance import software_version, software_version_text
+from bench_session.closing import close_session, master_candidates
+from bench_session.folders import (TYPED_COMMANDS_LOG_PREFIX, BenchSessionError,
+                                   BenchSessionFolder, notebook_directory, session_folder,
+                                   session_name)
+from bench_session.open_session import OpenSessionStore
 
 def thread_locked(method):
     """
@@ -68,6 +73,7 @@ class Interface:
             'gui'    : self.gui,
             'help'   : self.show_help,
             'runfile': self.run_command_file,
+            'session': self.bench_session_command,
         }
 
         self.simulate    = simulate
@@ -86,6 +92,15 @@ class Interface:
 
         self._build_directories()
         self.calibration_service = Calibration(self)
+
+        # Bench sessions (bench_session/): the open session's folder, its typed-commands log,
+        # where the notebook is (None: RAMAN_NOTEBOOK_ROOT, else next to this repository) and
+        # the record that lets a session survive a restart.
+        self.bench_session = None
+        self.notebook_directory = None
+        self.open_session_store = OpenSessionStore(
+            os.path.join(self.dataDir, 'open_bench_session.json'))
+        self._typed_commands_log = None
 
         # ── Create hardware instances ──────────────────────────────────────────
         self.controller  = ArduinoMEGA(
@@ -145,6 +160,7 @@ class Interface:
         self.heartbeat = self.laser.watchdog.heartbeat
 
         self._integrity_checker()
+        self._resume_open_bench_session()
 
     # --------------------------------------------------------------------------
     # Batch runner
@@ -154,9 +170,18 @@ class Interface:
         """Run a batch of commands from a list."""
         for command in commands:
             self.logger.info(f"Running command: {command}")
-            result = self._command_handler(command)
+            result = self.run_typed_command(command)
             self.logger.info(result)
             self.save_state()
+
+    def run_typed_command(self, command):
+        """Run one command as typed (CLI, GUI, startup batch). While a bench session is open it
+        is also recorded in the session's typed-commands log, so frames taken by hand are as
+        traceable as a run file's."""
+        result = self._command_handler(command)
+        if self._typed_commands_log is not None and command.strip():
+            self._typed_commands_log.record(command.strip(), result)
+        return result
 
     def run_command_file(self, *path_parts):
         """Run a file of commands in order, e.g. 'runfile data/runfiles/stage1_edge_walk.txt'.
@@ -168,13 +193,19 @@ class Interface:
           never starts while a grating is still moving;
         - the run stops at the first command that reports an error, and says which line;
         - Ctrl+C stops the run after the current command, leaving the application running;
-        - every command, its time and its result go to a run log in data/runfile_logs/,
-          written as the run goes, so a stopped run still has its record; its header names the
-          software and the calibration in use;
-        - every frame the run saves goes into a folder of its own beside the log,
-          data/runfile_logs/<log name>/, which the log's header names: a log and its frames are
-          one unit to archive (copy both), and the analysis reads exactly that run's frames.
-          Typed commands outside a run file still save into data/<frame name>/.
+        - every command, its time and its result go to a run log, written as the run goes, so
+          a stopped run still has its record; its header names the software and the
+          calibration in use. The log goes in the open bench session's data/raw/ ('session'),
+          else in data/runfile_logs/;
+        - every frame the run saves goes into a folder of its own beside the log, named like it,
+          which the log's header names: a log and its frames are one unit to archive (copy
+          both), and the analysis reads exactly that run's frames. Each frame also records
+          which run, frame name and file index it is, and the motor counts, TRIAX steps and
+          slit the log holds before it (metadata 'run'), which the analysis checks.
+          Typed commands outside a run file save into data/<frame name>/, or into the open
+          bench session;
+        - if the checkout was updated after the application started, the run still goes ahead,
+          but the log and the result warn that the code running is not the code on disk.
         Typed commands are lower-cased, so the file name is too; on the lab PC (Windows) the
         case of a path does not matter. `python -m filter_calibration plan` writes the run
         files for the stage 1 cutoff-edge calibration, and `python -m filter_calibration fit`
@@ -193,34 +224,40 @@ class Interface:
             return f" > Error: {file_path} was not run; fix these lines first:\n{details}"
 
         log_path = self._run_log_path(file_path)
-        frames_directory = run_frames.run_frames_directory(log_path)
-        self.logger.info(f"Running {len(command_lines)} commands from {file_path}; "
-                         f"log: {log_path}; frames: {frames_directory}")
-        directory_before_run = self.acq_ctrl.frame_directory_override
-        self.acq_ctrl.frame_directory_override = frames_directory
-        try:
-            with open(log_path, 'w') as run_log:
-                run_log.write(f"# run file: {os.path.abspath(file_path)}\n")
-                run_log.write(f"# {run_frames.data_folder_header_line(log_path)}\n")
-                for header_line in self._run_log_provenance_lines():
-                    run_log.write(f"# {header_line}\n")
+        warning = self._running_code_warning()
+        acquisition = self.acq_ctrl
+        saving_before_run = (acquisition.frame_directory_override,
+                             acquisition.frame_identity_provider)
+        header_lines = [f"run file: {os.path.abspath(file_path)}"] + \
+            self._run_log_provenance_lines()
+        with run_frames.RunLogWriter(log_path, header_lines,
+                                     self.bench_session.name if self.bench_session else None
+                                     ) as run_log:
+            self.logger.info(f"Running {len(command_lines)} commands from {file_path}; "
+                             f"log: {log_path}; frames: {run_log.frames_directory}")
+            if warning:
+                run_log.note(f"warning: {warning}")
+                self.logger.warning(warning)
+            acquisition.frame_directory_override = run_log.frames_directory
+            acquisition.frame_identity_provider = run_log.identity_for_frame
+            try:
                 for position, command_line in enumerate(command_lines, start=1):
                     self.logger.info(f"[{position}/{len(command_lines)}] {command_line.command}")
                     try:
                         result = self._run_one_file_command(command_line)
                     except KeyboardInterrupt:
-                        run_log.write(f"# stopped by Ctrl+C at line {command_line.line_number}\n")
+                        run_log.note(f"stopped by Ctrl+C at line {command_line.line_number}")
                         return (f"Run stopped by Ctrl+C at line {command_line.line_number} "
                                 f"({command_line.command!r}); {position - 1} commands completed.")
-                    run_log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t"
-                                  f"{command_line.command}\t{result!r}\n")
-                    run_log.flush()
+                    run_log.record(command_line.command, result)
                     if command_file.reports_failure(result):
                         return (f" > Error: run stopped at line {command_line.line_number} "
                                 f"({command_line.command!r}):\n{result}")
-        finally:
-            self.acq_ctrl.frame_directory_override = directory_before_run
-        return f"Ran all {len(command_lines)} commands from {file_path}."
+            finally:
+                (acquisition.frame_directory_override,
+                 acquisition.frame_identity_provider) = saving_before_run
+        return f"Ran all {len(command_lines)} commands from {file_path}." + \
+            (f"\n > Warning: {warning}" if warning else "")
 
     def _run_one_file_command(self, command_line):
         """Run one run-file command; after a jog, wait until that motor has stopped (a typed
@@ -243,10 +280,124 @@ class Interface:
                 f"wavelength axis fit report: {calibration['wavelength_axis_fit_report']}"]
 
     def _run_log_path(self, file_path):
-        log_directory = os.path.join(self.dataDir, 'runfile_logs')
+        """Where a run's log goes: the open bench session's data/raw/, else data/runfile_logs/;
+        named after the run file and the time it starts."""
+        log_directory = self.bench_session.raw_directory if self.bench_session else \
+            os.path.join(self.dataDir, 'runfile_logs')
         os.makedirs(log_directory, exist_ok=True)
         run_name = os.path.splitext(os.path.basename(file_path))[0]
         return os.path.join(log_directory, f"{run_name}_{time.strftime('%Y%m%d_%H%M%S')}.txt")
+
+    def _running_code_warning(self):
+        """A warning when the checkout on disk is at another commit than the code running (it was
+        updated after the application started, which needs a restart to take effect), else
+        None. Saving frames with old code is how a session ends up in an old layout."""
+        running = self.microscope.software.get('commit', 'unknown')
+        on_disk = software_version(self.scriptDir)['commit']
+        if 'unknown' in (running, on_disk) or running == on_disk:
+            return None
+        return (f"the application is running {running}, but the checkout is now at {on_disk}: "
+                "restart the application to run the code on disk")
+
+    # --------------------------------------------------------------------------
+    # Bench sessions
+    # --------------------------------------------------------------------------
+
+    def bench_session_command(self, action='', *words):
+        """Open, close or show the bench session: one folder in raman-notebook that collects a
+        session's run logs, frames and analyses as they are taken, ready to commit and sync.
+          session start <what>   opens raman-notebook/bench_sessions/<today>_<what>/, e.g.
+                                 'session start g1-g2' -> 2026-12-08_g1-g2. Starting one that
+                                 exists resumes it (give its full name for another day's).
+          session end            closes it: writes data/manifest.sha256, copies the master
+                                 calibrations the runs used into data/master_calibrations/ and
+                                 writes a README skeleton (an existing README is kept)
+          session                says which session is open
+        While it is open, every 'runfile' writes its log and frames into the session's
+        data/raw/, and typed commands go into a typed-commands log there, with any frame they
+        take (so a frame typed by hand is in the session too). Without a session everything is
+        saved as before (data/runfile_logs/, data/<frame name>/). The session stays open when
+        the application is restarted. Analyse it with
+        'python -m filter_calibration fit --session <name>' (docs/how_to_calibrate.md)."""
+        try:
+            if action == 'start':
+                return self._start_bench_session(words)
+            if action == 'end':
+                return self._end_bench_session()
+            if action:
+                return (f" > Error: 'session {action}' is not a session command: use "
+                        "'session start <what>', 'session end' or 'session'")
+        except BenchSessionError as error:
+            return f" > Error: {error}"
+        if self.bench_session is None:
+            return "No bench session is open ('session start <what>' opens one)."
+        return (f"Bench session {self.bench_session.name} is open: "
+                f"{self.bench_session.path}")
+
+    def _start_bench_session(self, words):
+        name = session_name(words)
+        if self.bench_session is not None:
+            if self.bench_session.name == name:
+                return f"Bench session {name} is already open: {self.bench_session.path}"
+            raise BenchSessionError(f"bench session {self.bench_session.name} is open: "
+                                    "'session end' it first")
+        folder = session_folder(notebook_directory(self.notebook_directory), name)
+        resumed = folder.exists()
+        os.makedirs(folder.raw_directory, exist_ok=True)
+        self.open_session_store.write(name, folder.path, time.strftime('%Y-%m-%dT%H:%M:%S'))
+        self._open_bench_session(folder)
+        lines = [f"Bench session {name} {'resumed' if resumed else 'opened'}: {folder.path}",
+                 "Run logs, frames and typed commands now go into its data/raw/."]
+        warning = self._running_code_warning()
+        if warning:
+            self.logger.warning(warning)
+            lines.append(f" > Warning: {warning}")
+        return '\n'.join(lines)
+
+    def _end_bench_session(self):
+        if self.bench_session is None:
+            return "No bench session is open."
+        folder = self.bench_session
+        self._typed_commands_log.record('session end', 'closing the session')
+        self._close_bench_session()
+        lines = close_session(folder, master_candidates(self.scriptDir))
+        self.open_session_store.clear()
+        lines.append(f"Bench session {folder.name} closed.")
+        return '\n'.join(lines)
+
+    def _open_bench_session(self, folder):
+        """Make `folder` the open session and start its typed-commands log, to which typed
+        frames are saved."""
+        self.bench_session = folder
+        log_path = os.path.join(folder.raw_directory,
+                                f"{TYPED_COMMANDS_LOG_PREFIX}_{time.strftime('%Y%m%d_%H%M%S')}.txt")
+        self._typed_commands_log = run_frames.RunLogWriter(
+            log_path, ["typed commands while the bench session is open"]
+            + self._run_log_provenance_lines(), folder.name)
+        self.acq_ctrl.frame_directory_override = self._typed_commands_log.frames_directory
+        self.acq_ctrl.frame_identity_provider = self._typed_commands_log.identity_for_frame
+
+    def _close_bench_session(self):
+        self._typed_commands_log.close()
+        self._typed_commands_log = None
+        self.bench_session = None
+        self.acq_ctrl.frame_directory_override = None
+        self.acq_ctrl.frame_identity_provider = None
+
+    def _resume_open_bench_session(self):
+        """Reopen the session the record says is open (the application was restarted)."""
+        record = self.open_session_store.read()
+        if record is None:
+            return
+        folder = BenchSessionFolder(record.get('name', ''), record['folder'])
+        if not folder.exists():
+            self.logger.warning(f"The open bench session record names {folder.path}, which "
+                                "does not exist: not resumed, record cleared.")
+            self.open_session_store.clear()
+            return
+        self._open_bench_session(folder)
+        self.logger.info(f"Bench session {folder.name} resumed (open since "
+                         f"{record.get('started_at')}): {folder.path}; 'session end' closes it.")
 
     def _laser_cal_check(self):
         """Temporary diagnostic — prints laser calibration values."""
@@ -311,7 +462,7 @@ class Interface:
                     # reinitialise them here
                     continue
 
-                result = self._command_handler(command)
+                result = self.run_typed_command(command)
                 self.logger.info(f"[RES] {result}")
                 self.save_state()
 
@@ -349,7 +500,7 @@ class Interface:
     def process_gui_command(self, command: str):
         """Process a command from the GUI, mirroring CLI behaviour."""
         cmd    = command.strip()
-        result = self._command_handler(cmd)
+        result = self.run_typed_command(cmd)
         if result not in [None, '', True, False]:
             result = str(result).strip()
             self.logger.info(f"[GUI RES] {result}")
