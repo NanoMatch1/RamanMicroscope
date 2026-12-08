@@ -166,12 +166,15 @@ Useful numbers:
    ```
 
    This writes `data/runfiles/stage1_edge_walk.txt`, `stage1_single_steps.txt`,
-   `stage1_repeatability.txt` and `stage1_axis_references.txt`. Each starts with `ren`, so the
-   run log records the slit width.
+   `stage1_repeatability.txt`, `stage1_axis_references.txt` and the two g2 aperture scans of
+   step 4 below (`stage1_g2_pinhole_stage1.txt`, `stage1_g2_pinhole_stage2.txt`). Each starts
+   with `ren`, so the run log records the slit width.
    - Choose `--exposure` after step 6 below, and re-run the command if it changes.
      `--axis-exposure` is for the Ar-Hg frames at 50 um (15 s was right on 2026-11-18).
    - `--centres 760 800 840 ...` sets the centre wavelengths, if the lamp or camera do not
-     reach the full 720-960 nm.
+     reach the full 720-960 nm. Keep the centres inside the wavelength axis's fitted TRIAX
+     range (how to calibrate, section 1): with the axis fitted on 2026-12-04, 960 nm is outside
+     it.
 2. Laser off or blocked.
 3. Stage 2's **intermediate slit** removed: the slit between g3 and g4, in the stage nearest the
    spectrograph. Stage 1's mirror stays in place. If the slit stays in, its edge hides stage 1's
@@ -186,7 +189,8 @@ Useful numbers:
    - Use holes about 1 mm across, as far apart as the rails allow.
    - The same angle spreads the light along the slit, by about 6-8 PIXIS rows per mrad, so the
      band is about 40-50 rows tall in the example. Frames must keep all of those rows (check on
-     the test frame in step 6), because the analysis fits the edge row by row.
+     the test frame in step 6). The analysis sums the rows round the band's centre (+/-10 rows),
+     but a per-row fit by hand (section 5) needs them all.
 5. TRIAX entrance slit open to about 500 um (see section 3 for why it is wide). Record the
    value with `ren`. With the slit wide, keep stray lamp light out of the TRIAX: cover the lamp
    housing and any gaps, so the only light reaching the slit comes through the filter. The
@@ -307,6 +311,14 @@ already holds g2's pointing to under a step across 720-920 nm (RAM-F5). What is 
 offset: where g2 points. A ~1 mm pinhole on stage 2's entrance axis is the reference, and the
 CCD is the detector. The order of the steps matters.
 
+The scan also gives the **target row**: the band's row on the CCD with g2 centred on stage 2's
+entrance axis. With it, the band row of any later edge session reads g2's offset without a
+scan (how to calibrate, section 4), so the scan is needed once, and again only when something
+between stage 2's entrance and the CCD changes. Any aperture on stage 2's entrance axis will do
+in place of the pinhole: the two irises in the straight section before stage 2, set for stage
+2's calibration (how to calibrate, section 5), closed down. A stage 2 session gives the target
+row too, with no g2 scan: its lamp enters through the same irises.
+
 1. **Apply the g1 calibration first** (section 5, `fit --apply`). The g2 scan is measured
    against the g1 calibration in use, and the analysis fails a scan taken with another.
 2. **Set g2 with the laser, by hand.** Camera safety: block the laser before the TRIAX (as in
@@ -348,8 +360,8 @@ python -m filter_calibration fit data/runfile_logs/stage1_*_20261201_*.txt
 ```
 
 Name the logs one by one instead if the session ran past midnight, or if a run was repeated (a
-stopped run leaves a log too). It finds the frames under `data/` by the names in the logs, and
-writes a folder
+stopped run leaves a log too). It finds each run's frames in the folder named after its log
+(below), and writes a folder
 `data/filter_calibration_reports/stage1_edge_<time>/` with:
 - `report.txt`: the gate checks first (PASS, WARN or FAIL, each with its likely cause and what
   to try), then the proposed g1 and g2 entries against the ones in use, every centre's slope,
@@ -394,5 +406,5 @@ records it in the same history file.
 
 Not yet automated: the per-row edge fit (the slant across the rows gives the edge shift per
 mrad), the edge width corrected for the Ar line width, and the width against the lens's
-predicted chromatic focal shift. Stage 2 and the exit gratings are to follow the same pattern
-(issue #29).
+predicted chromatic focal shift. Stage 2 (g3/g4) uses the same run files and analysis, with
+the lamp before stage 2: how to calibrate, section 5.

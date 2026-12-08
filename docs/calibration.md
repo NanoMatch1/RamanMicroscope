@@ -157,14 +157,18 @@ full walk (87000-121000 steps) the wavelength on the reference pixel is ~0.3
 nm from any quadratic in steps, and needs a cubic to get to ~0.1 nm (2026-11-10
 data, section 3.4). Fit the Ar-Hg walk with `speccalfit curvature
 triaxorder=3` (the dispersion term is on by default); the TRIAX-shape gate
-reports which order the data supports.
+reports which order the data supports. (The axis in use, fitted 2026-12-04, is
+order 5 over TRIAX 86865-118847; walks keep their centres inside that range,
+as [how to calibrate](how_to_calibrate.md) section 1 says.)
 
-**Why the inverse is computed, not fitted.** The old calibrations stored each
-conversion and its inverse (`wl_to_g1` and `g1_to_wl`, ...) as two separately
-fitted polynomials, so going wavelength -> steps -> wavelength didn't return
-the starting value: up to ~0.3 nm on the gratings.
-Now only the forward model is stored, and the inverse is computed from it
-exactly.
+**Why the axis inverse is computed, not fitted.** The old calibrations stored
+each conversion and its inverse (`wl_to_g1` and `g1_to_wl`, ...) as two
+separately fitted polynomials, so going wavelength -> steps -> wavelength
+didn't return the starting value: up to ~0.3 nm on the gratings.
+For the wavelength axis, only the forward model is now stored, and the inverse
+is computed from it exactly. The grating entries (`manual_g1` to `manual_g4`)
+still store both directions as separately fitted polynomials, and
+`python -m filter_calibration fit` proposes both.
 
 ### 3.2 Wavelength references
 
@@ -527,9 +531,13 @@ The full list, with the commands, is in [how to calibrate](how_to_calibrate.md).
 - g1 (stage 1) is calibrated against stage 1's cutoff edge, and g2 follows it
   at the pairing ratio of the calibration in use: `python -m filter_calibration`,
   explained in the [stage 1 edge guide](stage1_edge_measurement.md).
-- g2's absolute pointing and stage 2 (g3/g4) are still to be built on the same
-  pattern ([how to calibrate](how_to_calibrate.md), sections 4 and 5).
+- g2's pointing is set against a target row on the CCD, measured once with a
+  source aligned to stage 2's entrance (`fit-g2`, or any stage 2 session); g3
+  is calibrated against stage 2's edge in the same way as g1, and g4's pointing
+  is measured with the TRIAX slit as the aperture (`fit-g4`)
+  ([how to calibrate](how_to_calibrate.md), sections 4 and 5).
 - g1/g2 are 1200 g/mm, g3/g4 are 300 g/mm. (g1/g2 used to be called g3/g4
   when the instrument had only one double monochromator section.)
 - The calibration curve (diffraction plus alignment) is stable. What drifts
-  is the offset, which `referenceall` and `calhome` reset.
+  is the offset, which `referencegratings` (all four gratings; `referenceall`
+  does the laser motors too) and `calhome` reset.
