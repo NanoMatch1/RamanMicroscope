@@ -315,7 +315,7 @@ class CameraScanner:
                     report=False
                 )
                 filename = self.acq_ctrl.general_parameters['filename']
-                dataDir = os.path.join(self.microscope.dataDir, filename)
+                dataDir = os.path.join(self.acq_ctrl.frame_directory, filename)
                 if not os.path.exists(dataDir):
                     os.makedirs(dataDir)
                 index = len([file for file in os.listdir(dataDir) if filename in file]) 
@@ -338,6 +338,10 @@ class AcquisitionControl(QObject):
 
         self.camera = interface.microscope.camera
         self.acquisitionControlDir = interface.microscope.acquisitionControlDir
+
+        # Where frames are saved instead of the data directory, while `runfile` runs (the run's
+        # own folder beside its log, wavelength_calibration/run_frames.py); None outside a run.
+        self.frame_directory_override = None
 
 
         # define the command hierarchy for the scan here
@@ -808,7 +812,7 @@ class AcquisitionControl(QObject):
         self.save_spectrum_transient(image_data, wavelength_axis=self.wavelength_axis, report=True)
 
         filename = self.general_parameters['filename']
-        dataDir = os.path.join(self.interface.microscope.dataDir, filename)
+        dataDir = os.path.join(self.frame_directory, filename)
         if not os.path.exists(dataDir):
             os.makedirs(dataDir)
         index = len([file for file in os.listdir(dataDir) if filename in file]) 
@@ -882,7 +886,7 @@ class AcquisitionControl(QObject):
         scan_index     = kwargs.get('scan_index',     self.hidden_parameters['scan_index'])
         wavelength_axis = kwargs.get('wavelength_axis', self.interface.microscope.wavelength_axis)
         filename       = kwargs.get('filename',       self.general_parameters['filename'])
-        save_dir       = kwargs.get('save_dir',       self.interface.microscope.dataDir)
+        save_dir       = kwargs.get('save_dir',       self.frame_directory)
 
         file_path = os.path.join(save_dir, f"{filename}", f"{filename}_{scan_index:06d}.npz")
         if not os.path.exists(os.path.dirname(file_path)):
@@ -901,6 +905,12 @@ class AcquisitionControl(QObject):
     def wavelength_axis(self):
         return self.interface.microscope.wavelength_axis
     
+    @property
+    def frame_directory(self):
+        """The folder each frame's own folder is made in: the data directory, or the running
+        run file's frame folder."""
+        return self.frame_directory_override or self.interface.microscope.dataDir
+
     @property
     def filename(self):
         return self.general_parameters['filename']

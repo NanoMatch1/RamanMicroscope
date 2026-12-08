@@ -139,9 +139,9 @@ def check_g1_position(session_analysis, limits):
     for scan in session_analysis.scans:
         if scan.master_g1_count is None:
             continue
-        for g1_count in scan.g1_counts:
-            if abs(g1_count - round(scan.master_g1_count)) > limits.g1_mismatch_fail_steps:
-                mismatched.append(f'{_label(scan)}: g1 {g1_count}, the calibration in use puts '
+        for edge_count in scan.g1_counts:
+            if abs(edge_count - round(scan.master_g1_count)) > limits.g1_mismatch_fail_steps:
+                mismatched.append(f'{_label(scan)}: g1 {edge_count}, the calibration in use puts '
                                   f'{round(scan.master_g1_count)}')
     if not session_analysis.scans:
         return None

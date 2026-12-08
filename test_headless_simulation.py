@@ -915,6 +915,7 @@ def test_external_reference_line_walk_needs_wavelength_and_uncertainty():
 import tempfile
 
 import command_file
+from wavelength_calibration import run_frames
 from filter_calibration import run_files as stage1_run_files
 from filter_calibration.analysis import analyse_session
 from filter_calibration.calibration_checks import run_edge_checks
@@ -922,7 +923,7 @@ from filter_calibration.g2_analysis import analyse_g2_session
 from filter_calibration.g2_checks import run_g2_checks
 from filter_calibration.session import read_session
 from filter_calibration.simulated_bench import (ARGON_MERCURY, HALOGEN,
-                                                SimulatedStage1Bench)
+                                                SimulatedFilterBench)
 
 
 def _write_run_file(lines):
@@ -943,15 +944,50 @@ def _g2_steps():
     return get_interface().microscope.get_all_motor_positions()['g2']
 
 
+def _run_log_directory():
+    return os.path.join(get_interface().dataDir, 'runfile_logs')
+
+
+def _run_log_names():
+    """The run logs (.txt) in data/runfile_logs/; each run's frame folder sits beside its log."""
+    log_directory = _run_log_directory()
+    if not os.path.isdir(log_directory):
+        return set()
+    return {name for name in os.listdir(log_directory) if name.endswith('.txt')}
+
+
+def _run_folder_names():
+    log_directory = _run_log_directory()
+    if not os.path.isdir(log_directory):
+        return set()
+    return {name for name in os.listdir(log_directory)
+            if os.path.isdir(os.path.join(log_directory, name))}
+
+
 def _remove_run_logs_after_tests():
-    log_directory = os.path.join(get_interface().dataDir, 'runfile_logs')
-    logs_before = set(os.listdir(log_directory)) if os.path.isdir(log_directory) else set()
+    """Remove, when the tests end, the run logs and run frame folders they made."""
+    log_directory = _run_log_directory()
+    logs_before, folders_before = _run_log_names(), _run_folder_names()
 
     def remove_new_logs():
-        if os.path.isdir(log_directory):
-            for name in set(os.listdir(log_directory)) - logs_before:
-                os.remove(os.path.join(log_directory, name))
+        for name in _run_log_names() - logs_before:
+            os.remove(os.path.join(log_directory, name))
+        for name in _run_folder_names() - folders_before:
+            shutil.rmtree(os.path.join(log_directory, name), True)
     atexit.register(remove_new_logs)
+
+
+def _newest_run_log_path():
+    log_directory = _run_log_directory()
+    return max((os.path.join(log_directory, name) for name in _run_log_names()),
+               key=os.path.getmtime)
+
+
+def _newest_run_frames_directory():
+    """The frame folder named by the newest run log (found like the analysis finds it)."""
+    directory, _found = run_frames.find_run_frames_directory(_newest_run_log_path(),
+                                                             get_interface().dataDir)
+    return directory
 
 
 def test_run_file_lines_skip_blanks_and_comments_and_keep_line_numbers():
@@ -988,10 +1024,7 @@ def test_runfile_runs_jogs_in_order_and_logs_every_command():
     result = run_command(f'runfile {run_file_path}')
     assert 'Ran all 4 commands' in result
     assert _g1_steps() == g1_before - 15
-    log_directory = os.path.join(get_interface().dataDir, 'runfile_logs')
-    newest_log = max((os.path.join(log_directory, name) for name in os.listdir(log_directory)),
-                     key=os.path.getmtime)
-    with open(newest_log) as run_log:
+    with open(_newest_run_log_path()) as run_log:
         log_lines = run_log.readlines()
     logged_commands = [line.split('\t')[1] for line in log_lines if not line.startswith('#')]
     assert logged_commands == ['g1 -30', 'g1 10', 'allmotors', 'g1 5']
@@ -1054,6 +1087,45 @@ def test_runfile_stops_when_a_frame_cannot_be_acquired():
     assert not os.path.exists(os.path.join(get_interface().dataDir, 'headless_failed_frame_test'))
 
 
+def test_runfile_saves_its_frames_in_a_folder_named_by_its_log_and_restores_typed_saving():
+    """Frames taken by a run file go to data/runfile_logs/<log name>/, beside the log, which
+    the log's header names; the same name taken again by a second run lands in that run's own
+    folder at index 0; and a typed 'acquire' afterwards saves into data/<name>/ as before."""
+    _remove_run_logs_after_tests()
+    interface = get_interface()
+    data_directory = interface.dataDir
+    frame_name = 'headless_run_folder_test'
+    atexit.register(shutil.rmtree, os.path.join(data_directory, frame_name), True)
+    run_file_path = _write_run_file(['acqtime 0.01', f'filename {frame_name}', 'acquire'])
+    frames_directories = []
+    for _ in range(2):
+        assert 'Ran all' in run_command(f'runfile {run_file_path}')
+        frames_directories.append(_newest_run_frames_directory())
+        time.sleep(1.1)         # run logs are named to the second
+    assert frames_directories[0] != frames_directories[1]
+    for directory in frames_directories:
+        assert os.path.dirname(directory) == _run_log_directory()
+        assert os.path.exists(directory + '.txt'), "the folder is named like its log"
+        assert os.listdir(os.path.join(directory, frame_name)) == [f'{frame_name}_000000.npz']
+    assert interface.acq_ctrl.frame_directory_override is None
+    assert not os.path.exists(os.path.join(data_directory, frame_name))
+    run_command(f'filename {frame_name}')
+    run_command('acquire')
+    assert os.path.exists(os.path.join(data_directory, frame_name, f'{frame_name}_000000.npz'))
+
+
+def test_runfile_restores_typed_saving_after_a_failed_run_and_makes_no_folder_without_frames():
+    _remove_run_logs_after_tests()
+    interface = get_interface()
+    folders_before = _run_folder_names()
+    run_file_path = _write_run_file(['g1 2', 'filename', 'g1 7'])
+    with contextlib.redirect_stdout(io.StringIO()):
+        result = interface._command_handler(f'runfile {run_file_path}')
+    assert 'run stopped at line 2' in result
+    assert interface.acq_ctrl.frame_directory_override is None
+    assert _run_folder_names() == folders_before, "a run that saved no frame leaves no folder"
+
+
 def test_stage1_edge_walk_run_file_runs_end_to_end():
     """A generated edge walk (one centre, small offsets) passes the checker and runs in simulate
     mode: every frame is saved under its position name and g1 ends where the plan says."""
@@ -1067,24 +1139,23 @@ def test_stage1_edge_walk_run_file_runs_end_to_end():
     data_directory = get_interface().dataDir
     expected_names = ['s1edge_t800_g1m001', 's1edge_t800_g1p000', 's1edge_t800_g1p001',
                       's1edge_t800_g1p150', 's1edge_t800_g1m150']
-    for name in expected_names:
-        atexit.register(shutil.rmtree, os.path.join(data_directory, name), True)
     run_command('sg 800')
     g1_at_centre, g2_at_centre = _g1_steps(), _g2_steps()
     result = run_command(f'runfile {run_file_path}')
     assert 'Ran all' in result
+    frames_directory = _newest_run_frames_directory()
     for name in expected_names:
-        assert os.path.exists(os.path.join(data_directory, name, f'{name}_000000.npz')), name
-    final_offset = -stage1_run_files.EDGE_FREE_OFFSET_STEPS
+        assert os.path.exists(os.path.join(frames_directory, name, f'{name}_000000.npz')), name
+    final_offset = -stage1_run_files.STAGE_1.edge_free_offset_steps
     assert _g1_steps() == g1_at_centre + final_offset
-    assert _g2_steps() == g2_at_centre + pair.g2_offset(final_offset), "g2 follows g1"
+    assert _g2_steps() == g2_at_centre + pair.follower_offset(final_offset), "g2 follows g1"
 
 
 def test_stage1_run_files_approach_every_frame_from_below():
     """Each edge-walk frame (other than the edge-free ones) and each single step on the way up is
     reached by a positive g1 move, as the bench procedure needs for repeatable positions."""
     chip_placement = stage1_run_files.ChipPlacement(target_pixel=100, nm_per_pixel=0.08)
-    pair = stage1_run_files.GratingPair(g2_steps_per_g1_step=-0.97)
+    pair = stage1_run_files.GratingPair(follower_steps_per_edge_step=-0.97)
     for lines in (stage1_run_files.edge_walk_lines([760, 800], chip_placement,
                                                    lambda centre: pair),
                   stage1_run_files.single_step_lines(800, chip_placement, pair,
@@ -1102,7 +1173,7 @@ def test_stage1_run_files_keep_g2_matched_to_g1_at_every_frame():
     """g1 moved alone turns the beam leaving stage 1 and loses the light (2026-11-17), so at
     every frame g2 sits at round(ratio * g1 offset), including the edge-free frames."""
     chip_placement = stage1_run_files.ChipPlacement(target_pixel=100, nm_per_pixel=0.08)
-    pair = stage1_run_files.GratingPair(g2_steps_per_g1_step=-0.97)
+    pair = stage1_run_files.GratingPair(follower_steps_per_edge_step=-0.97)
     for lines in (stage1_run_files.edge_walk_lines([800], chip_placement,
                                                    lambda centre: pair),
                   stage1_run_files.single_step_lines(800, chip_placement, pair)):
@@ -1116,9 +1187,9 @@ def test_stage1_run_files_keep_g2_matched_to_g1_at_every_frame():
                 g2_offset += int(line.split()[1])
             elif line == 'acquire':
                 frames += 1
-                assert g2_offset == pair.g2_offset(g1_offset), (g1_offset, g2_offset)
+                assert g2_offset == pair.follower_offset(g1_offset), (g1_offset, g2_offset)
         assert frames > 0
-    ratio_at_800 = stage1_run_files.grating_pair_from_calibration(800).g2_steps_per_g1_step
+    ratio_at_800 = stage1_run_files.grating_pair_from_calibration(800).follower_steps_per_edge_step
     assert -1.1 < ratio_at_800 < -0.8, "the master calibration turns g2 against g1, about 1:1"
 
 
@@ -1155,15 +1226,14 @@ def test_stage1_repeatability_run_file_runs_end_to_end():
     data_directory = get_interface().dataDir
     expected_names = [line.split()[1] for line in lines if line.startswith('filename ')]
     assert len(expected_names) == 6
-    for name in expected_names:
-        atexit.register(shutil.rmtree, os.path.join(data_directory, name), True)
     run_command('sg 800')
     g1_at_centre, g2_at_centre = _g1_steps(), _g2_steps()
     run_command('sg 760')
     result = run_command(f'runfile {run_file_path}')
     assert 'Ran all' in result
+    frames_directory = _newest_run_frames_directory()
     for name in expected_names:
-        assert os.path.exists(os.path.join(data_directory, name, f'{name}_000000.npz')), name
+        assert os.path.exists(os.path.join(frames_directory, name, f'{name}_000000.npz')), name
     assert (_g1_steps(), _g2_steps()) == (g1_at_centre, g2_at_centre)
 
 
@@ -1179,8 +1249,8 @@ def test_stage1_edge_calibration_workflow_recovers_the_simulated_bench():
     scene = microscope.camera.simulated_scene
     data_directory = interface.dataDir
     log_directory = os.path.join(data_directory, 'runfile_logs')
-    logs_before = set(os.listdir(log_directory)) if os.path.isdir(log_directory) else set()
-    bench = SimulatedStage1Bench(band_row=500.0)
+    logs_before = _run_log_names()
+    bench = SimulatedFilterBench(band_row=500.0)
 
     chip_placement = stage1_run_files.chip_placement_from_files()
     pair_at = stage1_run_files.grating_pair_from_calibration
@@ -1192,9 +1262,6 @@ def test_stage1_edge_calibration_workflow_recovers_the_simulated_bench():
                                            reverse_steps=1, exposure_seconds=0.1),
         stage1_run_files.repeatability_lines(780, chip_placement, cycles=1, exposure_seconds=0.1)]
     axis_run = stage1_run_files.axis_reference_lines(centres, chip_placement, exposure_seconds=0.1)
-    for lines in halogen_runs + [axis_run]:
-        for name in [line.split()[1] for line in lines if line.startswith('filename ')]:
-            atexit.register(shutil.rmtree, os.path.join(data_directory, name), True)
 
     scene.override_scene = lambda: bench.image(
         microscope.get_all_motor_positions(report=False)['g1'], microscope.wavelength_axis,
@@ -1213,7 +1280,7 @@ def test_stage1_edge_calibration_workflow_recovers_the_simulated_bench():
         run_command(f'men {slit_width - run_command("ren")}')
 
     run_logs = [os.path.join(log_directory, name)
-                for name in sorted(set(os.listdir(log_directory)) - logs_before)]
+                for name in sorted(_run_log_names() - logs_before)]
     assert len(run_logs) == 4
     with open(microscope.master_calibration_path) as master_file:
         master = json.load(master_file)
@@ -1242,7 +1309,7 @@ def test_stage1_g2_pinhole_workflow_recovers_the_simulated_offset():
     scene = microscope.camera.simulated_scene
     data_directory = interface.dataDir
     log_directory = os.path.join(data_directory, 'runfile_logs')
-    logs_before = set(os.listdir(log_directory)) if os.path.isdir(log_directory) else set()
+    logs_before = _run_log_names()
     with open(microscope.master_calibration_path) as master_file:
         master = json.load(master_file)
     true_offset_steps = 2.0
@@ -1251,20 +1318,18 @@ def test_stage1_g2_pinhole_workflow_recovers_the_simulated_offset():
     g2_centres = np.polyval(master['manual_g2']['wl_to_g2'],
                             np.polyval(master['manual_g1']['g1_to_wl'], g1_counts)) + \
         true_offset_steps
-    bench = SimulatedStage1Bench(band_row=500.0, pinhole_in=True, beam_sigma_steps=2.0,
-                                 true_g1_to_edge_nm=tuple(master['manual_g1']['g1_to_wl']),
-                                 true_g1_to_g2_centre=tuple(np.polyfit(g1_counts, g2_centres, 4)))
+    bench = SimulatedFilterBench(band_row=500.0, aperture_in=True, beam_sigma_steps=2.0,
+                                 true_edge_count_to_nm=tuple(master['manual_g1']['g1_to_wl']),
+                                 true_edge_to_follower_centre=tuple(np.polyfit(g1_counts, g2_centres, 4)))
     lines = stage1_run_files.g2_pinhole_scan_lines(
         'stage2', [800], stage1_run_files.chip_placement_from_files(), half_range_steps=10,
         exposure_seconds=0.1)
-    for name in [line.split()[1] for line in lines if line.startswith('filename ')]:
-        atexit.register(shutil.rmtree, os.path.join(data_directory, name), True)
 
     def scene_now():
         counts = microscope.get_all_motor_positions(report=False)
         return bench.image(counts['g1'], microscope.wavelength_axis,
                            interface.spectrometer.get_triax_steps(), image_height=scene.height,
-                           g2_count=counts['g2'])
+                           follower_count=counts['g2'])
 
     scene.override_scene = scene_now
     try:
@@ -1276,13 +1341,13 @@ def test_stage1_g2_pinhole_workflow_recovers_the_simulated_offset():
         run_command(f'men {slit_width - run_command("ren")}')
 
     run_logs = [os.path.join(log_directory, name)
-                for name in sorted(set(os.listdir(log_directory)) - logs_before)]
+                for name in sorted(_run_log_names() - logs_before)]
     assert len(run_logs) == 1
     session_analysis = analyse_g2_session(read_session(run_logs, data_directory), master)
     [scan] = session_analysis.scans
     assert len(scan.records) == 21
     assert abs(scan.offset_steps - true_offset_steps) < 0.2, scan.offset_steps
-    assert abs(scan.rows_per_g2_step - bench.band_rows_per_g2_step) < 0.2
+    assert abs(scan.rows_per_g2_step - bench.band_rows_per_follower_step) < 0.2
     results = {result.name: result.verdict for result in run_g2_checks(session_analysis)}
     assert 'FAIL' not in results.values(), results
 

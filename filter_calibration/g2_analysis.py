@@ -35,7 +35,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .frame_names import G2_PINHOLE_SCAN
-from .pinhole_scan import PinholeScanSettings, fit_window, scan_light, track_band
+from .pinhole_scan import (PinholeScanSettings, centre_at_wavelength, fit_window, scan_light,
+                           track_band)
 from .session import load_frame
 
 REFERENCE_PINHOLE = 'stage2'
@@ -116,35 +117,22 @@ def group_scans(frames_found):
     for record in frames_found.records:
         frame_name = record.frame_name
         if frame_name.kind != G2_PINHOLE_SCAN or record.frame_path is None or \
-                record.g2_count is None:
+                record.follower_count is None:
             continue
         groups.setdefault((frame_name.pinhole, frame_name.centre_nm), []).append(record)
     return [CentreScan(pinhole=pinhole, centre_nm=centre,
-                       records=sorted(records, key=lambda record: record.g2_count))
+                       records=sorted(records, key=lambda record: record.follower_count))
             for (pinhole, centre), records in sorted(groups.items())]
-
-
-def _centre_at_wavelength(block_wavelengths, block_fits, centre_nm):
-    """(centre count at centre_nm, its uncertainty, slope steps/nm) from the block centres'
-    straight line, or None when fewer than two blocks have a centre."""
-    points = [(wavelength, fit.centre_count, max(fit.centre_uncertainty, 1e-3))
-              for wavelength, fit in zip(block_wavelengths, block_fits) if fit is not None]
-    if len(points) < 2:
-        return None
-    wavelengths, centres, uncertainties = (np.array(column) for column in zip(*points))
-    coefficients, covariance = np.polyfit(wavelengths - centre_nm, centres, 1,
-                                          w=1 / uncertainties, cov='unscaled')
-    return float(coefficients[1]), float(np.sqrt(covariance[1, 1])), float(coefficients[0])
 
 
 def analyse_scan(scan, master, settings, frame_loader):
     """Fill one CentreScan in place."""
     frames = [frame_loader(record.frame_path) for record in scan.records]
     images = [frame.image for frame in frames]
-    g2_counts = [record.g2_count for record in scan.records]
+    g2_counts = [record.follower_count for record in scan.records]
     scan.frame_height = images[0].shape[0]
-    scan.g1_counts = sorted({record.g1_count for record in scan.records
-                             if record.g1_count is not None})
+    scan.g1_counts = sorted({record.edge_count for record in scan.records
+                             if record.edge_count is not None})
     scan.triax_steps = scan.records[0].triax_steps
     scan.slit_width_um = scan.records[0].slit_width_um
     scan.reference_wavelength_nm = float(scan.centre_nm)
@@ -164,7 +152,7 @@ def analyse_scan(scan, master, settings, frame_loader):
     scan.total_fit = fit_window(scan.light.g2_counts, scan.light.total_light)
     scan.block_fits = [fit_window(scan.light.g2_counts, light)
                        for light in scan.light.block_light]
-    at_wavelength = _centre_at_wavelength(scan.light.block_wavelengths_nm, scan.block_fits,
+    at_wavelength = centre_at_wavelength(scan.light.block_wavelengths_nm, scan.block_fits,
                                           scan.reference_wavelength_nm)
     if at_wavelength is not None:
         scan.centre_count, scan.centre_uncertainty, scan.mismatch_steps_per_nm = at_wavelength

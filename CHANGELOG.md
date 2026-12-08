@@ -22,6 +22,89 @@ fixes.
 - A problem at a centre the walk has no edge at (960 nm: one argon line on 2026-12-07) is named in
   the summary but no longer makes the gate WARN: that reference corrects no edge in the fit.
 
+
+## Stage 2: fit residual without a pass line; the g4 slit scan (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`. DECISIONS §8; issue #29.
+
+- **Stage 2's fit residual gate has no pass line** until the g3 drive's scatter is measured; it
+  still fails above 0.30 nm.
+- **g4 slit scan:** `plan --stage 2` also writes `stage2_g4_slit_scan.txt` (g4 alone, -10..+10
+  steps round `sm`, at 760, 800 and 840 nm, TRIAX slit ~50 um; `--g4-centres`,
+  `--g4-half-range`, `--g4-exposure`), and **`python -m filter_calibration fit-g4 <logs>`**
+  reports g4's best pointing at each centre against the calibration in use, the trend across
+  centres, the residual dispersion within a frame, and the band's rows per g4 step (about 0:
+  no periscope). Known-answer tests recover a planted offset, trend and dispersion. Nothing is
+  applied. `fit` leaves the scan's frames out.
+- The simulated bench's pointing model is the follower's (`true_edge_to_follower_centre`,
+  `aperture_in`, ...), for g2 through a pinhole or g4 through the TRIAX slit.
+
+## Stage 2 run files and a simulated stage 2 bench (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`. Issue #29.
+
+- **`python -m filter_calibration plan --stage 2`** writes `stage2_edge_walk.txt`,
+  `stage2_single_steps.txt`, `stage2_repeatability.txt` and `stage2_axis_references.txt`: `sm` to
+  each centre, g3 offsets -4..+4 with g4 following at the master's pairing, open and closed
+  frames at +/-30 steps, single steps -6..+6. `fit` reads the stage from the frames' names.
+- The simulated bench is `SimulatedFilterBench` (was `SimulatedStage1Bench`; its calibration
+  `true_edge_count_to_nm`), for either stage; `STAGE_2_BENCH` holds a stage 2 bench. A played stage
+  2 session recovers the planted g3 calibration (known-answer test).
+
+## One package for both filter stages (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`. DECISIONS §7; issue #29.
+
+- **`filter_calibration/stages.py`** describes stage 1 (g1, g2, `sg`) and stage 2 (g3, g4, `sm`,
+  about 2.1 nm per step, no band-row tracking). Frame names, run files, the analysis, gates,
+  report, plots and apply read the stage from there. Stage 1 is unchanged: identical run files,
+  and identical results and reports on the four bench sessions.
+- Internally the motors are the stage's edge and follower motor (`edge_count`,
+  `edge_offset_steps`, `ProposedCalibration.wl_to_edge`, ...); `results.json` keeps the motors'
+  own names (`g1_count` for stage 1).
+- `docs/how_to_calibrate.md` section 5: redefining stage 2's intermediate slit before its
+  calibration.
+
+## Bench session bundle (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`.
+
+- **`python -m filter_calibration bundle <logs> --session <YYYY-MM-DD>_<what>`** builds a
+  raman-notebook bench session folder: the run logs and every frame they took in `data/raw/` with
+  a SHA-256 manifest, the master calibration the logs record (found by SHA-256 among the master
+  and its backups, also when the bench PC's copy differs only in line endings), the list of run
+  logs, the fit run on the copy (never applied) and a README skeleton. `--include` adds frames
+  typed by hand; `--dry-run` lists what would be copied. It refuses an existing folder and
+  commits nothing. On the frozen 2026-12-04 session it reproduces the notebook's fit exactly.
+
+## Run files: no TRIAX aim offset; a gate for frames without an axis reference (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`.
+
+- **`plan` writes `st` with no offset of its own** (`TRIAX_AIM_OFFSET_NM` removed): the 0.1 nm
+  added on 2026-12-04 matched one hand-edited walk file, and would be wrong after any later axis
+  calibration. Run every file of a session from one `plan` (or `plan --triax-positions-from`).
+- **New gate check `frames without an axis reference`** (WARN): edge frames left uncorrected
+  because no axis reference sits at their TRIAX position. On 2026-12-04 it names the 92 single-step
+  and 32 repeatability frames at TRIAX 102672 (the axis reference is at 102683), which were read
+  on the uncorrected axis (-0.19 nm at 800 nm not applied).
+
+## Manual edge review merged; two guards on hand fits (2026-12-07)
+
+Branch `feature/calibration-repeat-and-docs`, with `feature/manual-edge-review` merged into it.
+DECISIONS §3 (run folders) and §6 (hand fits).
+
+- **`python -m filter_calibration manual <logs>`**: every fit of the session in a window, the
+  doubtful ones flagged; choose a frame's band rows and fit columns by hand, refitted with the same
+  model. Choices go to `manual_selections.json` in the report folder and replay with
+  `--overrides`; a gate check WARNs on every hand fit. Automatic fits are unchanged: the four bench
+  sessions (2026-11-18 to 12-04) give identical edges and calibrations with and without the merge.
+- **A hand-chosen fit range must reach 3 nm past the edge on both sides**, or the fit is refused
+  (`EdgeFitSettings.minimum_chosen_margin_nm`).
+- **`manual --hide-prediction`** hides where the neighbours put the edge while choosing. Shown by
+  default, as before.
+- The master calibration is the bench's: the 2026-12-04 wavelength axis.
+
 ## g1 fit residual gate: pass <= 0.20 nm, fail > 0.30 nm (2026-12-07)
 
 Branch `feature/calibration-repeat-and-docs`. DECISIONS §5; notebook RAM-F10s.
@@ -39,6 +122,30 @@ Branch `feature/calibration-repeat-and-docs`. DECISIONS §4; notebook RAM-F10s.
   log's single steps are now analysed on their own and reported, gated and plotted per run.
 - `SessionAnalysis.single_steps` (one result) is now `single_step_runs` (a list, in time order);
   `results.json` holds `single_step_runs`. Sessions with one run give the same numbers as before.
+
+## Run files save their frames beside their run log (2026-12-04)
+
+Branch `feature/manual-edge-review`. Design: DECISIONS §3.
+
+- **`runfile` saves each run's frames in `data/runfile_logs/<run log name>/`**, beside its log, and the run
+  log's header names the folder (`# data folder: ...`). A log and its frames are one unit to
+  archive. Typed `acquire` and scans outside a run file save into `data/<name>/` as before.
+- **`filter_calibration fit`, `manual` and `fit-g2` read each run's frames from the folder its log
+  names** (under `--data-directory`, or beside the log), so a name taken again by another run, or
+  left in an archive folder, can no longer be taken for it. Logs without the line (older runs)
+  are searched by name under the whole data directory, run folders left out. A named folder that
+  cannot be found fails the `frames on disk` gate.
+- **Every `st` the run files send is now 0.1 nm above the mid-chip value** (`TRIAX_AIM_OFFSET_NM`):
+  688.1 ... 928.1, the positions of the sessions before today's axis recalibration, which moved the
+  computed values to 688.0058 ... A plan writes the same value for a centre in all six files.
+- **`plan --triax-positions-from <edge walk run file>`** copies each centre's `st` from that walk into
+  every run file (axis references, single steps, repeatability including its away visits, the
+  pinhole scans). Without it nothing changes: one `plan` already writes the same `st` for a centre
+  in every file (new test). It exists for a walk whose positions were kept or edited by hand: the
+  analysis applies an axis reference only to frames within 5 TRIAX steps of it, and 0.1 nm is 11-12.
+- **The headless tests of `runfile` no longer write into, and delete from, `data/<frame name>/`**:
+  they used to save test frames under the real session names (`s1edge_t800_g1p000`, ...) and
+  remove those folders when the test process ended.
 
 ## Edge fit: model and fit restored, first-rise search kept (2026-11-25, later)
 

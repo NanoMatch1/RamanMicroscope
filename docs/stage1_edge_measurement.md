@@ -152,6 +152,10 @@ Useful numbers:
 - It stops at the first error, and says which line.
 - Ctrl+C stops it without closing the program.
 - Every command and result goes to a log in `data/runfile_logs/`.
+- Every frame it takes goes into a folder named after that log, beside it:
+  `data/runfile_logs/<log name>/`; the log's header names the folder (`# data folder: ...`).
+  A run's log and folder are one unit: the analysis reads exactly that run's frames, so re-running
+  a run file never mixes its frames with an earlier run's (DECISIONS §3).
 
 ### Set-up
 
@@ -363,9 +367,14 @@ gate check fails. It backs up the master file, writes g1 (the edge at the `sg` w
 g2 (moved with g1 at the master's pairing), and records what it did in
 `calibration/stage1_edge_calibration_history.json`. Send the report folder before applying.
 
-Copy these off the lab PC as well: the folders `data/s1ref_*`, `data/s1edge_*`, `data/s1step_*`,
-`data/s1rep_*`, `data/s1axis_*`, `data/s1laser_*` and `data/s1g2_*`, and the newest files in
-`data/runfile_logs/`.
+Copy these off the lab PC as well: each run's log in `data/runfile_logs/` together with its
+folder of the same name beside it (keep the pair side by side: the analysis finds the folder
+next to the log, or in the data directory it is given), and the folders
+`data/s1ref_*` and `data/s1laser_*`, which are typed by hand, not taken by a run file. Runs taken
+before 2026-12-04 saved their frames in `data/s1edge_*`, `data/s1step_*`, `data/s1rep_*`,
+`data/s1axis_*` and `data/s1g2_*`: copy those too. On a machine with the raman-notebook
+checkout, `python -m filter_calibration bundle` does this copying into a bench session folder
+(docs/how_to_calibrate.md, "Where the evidence goes").
 
 **The g2 pinhole scans (step 4)** are analysed separately, after the g1 calibration was applied:
 

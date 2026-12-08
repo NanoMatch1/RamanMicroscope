@@ -1,5 +1,6 @@
 """
-Pictures of a stage 1 edge session, saved as PNGs next to its report.
+Pictures of an edge session, saved as PNGs next to its report. Labels name the session's stage's
+motors (stages.py); below, stage 1's (stage 2: g3, g4, g3_calibration.png).
 
 - g1_calibration.png: the edge against the g1 count with the fitted calibration and the master's;
   the residuals of every run against the fit; how far the new calibration moves g1 at each
@@ -9,13 +10,14 @@ Pictures of a stage 1 edge session, saved as PNGs next to its report.
 - steps_and_repeatability.png: single-step residuals and step sizes (with the way back down);
   the repeatability frames by what moved before them; the Ar-Hg axis references.
 - widths_and_band.png: the edge width against wavelength, and the band's row against g1 (how
-  well g2 follows).
+  well g2 follows; for stage 2 the band's row is not expected to follow g4's pointing, as no
+  periscope turns its dispersion plane, and the panel says so).
 
 The residual and repeatability panels carry a second y axis on the right in grating steps: the
-nm difference divided by the size of one step of the calibrated grating (CALIBRATED_GRATING) where
-those frames were taken, from the session's fit (d edge / d count). It answers "how many steps is
-that off", which is what a correction would move. The edge's nm per step changes along the walk
-(0.40-0.47 nm per g1 step on 2026-11-18), so the residual panel uses the fit's slope at the middle
+nm difference divided by the size of one step of the stage's edge motor where those frames were
+taken, from the session's fit (d edge / d count). It answers "how many steps is that off", which
+is what a correction would move. The edge's nm per step changes along the walk (0.40-0.47 nm
+per g1 step on 2026-11-18), so the residual panel uses the fit's slope at the middle
 of the walk and gives the range in its label.
 
 Uses matplotlib's Figure directly (no pyplot), so nothing is drawn on screen.
@@ -33,7 +35,6 @@ MASTER_COLOUR = '#7f7f7f'
 SINGLE_STEP_RUN_COLOURS = ('#ff7f0e', '#8c564b', '#9467bd', '#e377c2')   # one per run
 VISIT_COLOURS = {'start': '#7f7f7f', 'still': '#1f77b4', 'triax': '#d62728', 'gratings': '#2ca02c'}
 GRID_STYLE = {'color': '#e5e5e5', 'linewidth': 0.6}
-CALIBRATED_GRATING = 'g1'   # the grating whose counts the edge is fitted against
 EDGE_FITS_DPI = 150         # each panel spans ~25 nm: at 70 dpi a pixel was ~0.15 nm and the
                             # edge line vanished behind the curve; 0.5-0.7 MB per file at 150
 
@@ -75,43 +76,47 @@ def repeatability_reference_edge(repeatability):
 
 
 def _run_points(session_analysis):
-    """{run label: [(g1 count, corrected edge)]} for the frames on the calibration's axes."""
-    runs = {'edge walk': [(frame.record.g1_count, frame.corrected_edge_nm)
+    """{run label: [(edge-motor count, corrected edge)]} for the frames on the calibration's
+    axes."""
+    runs = {'edge walk': [(frame.record.edge_count, frame.corrected_edge_nm)
                           for frame in session_analysis.walk_frames_with_edges()]}
     for label, kind in (('single steps', 'single_step'), ('repeatability', 'repeatability')):
-        runs[label] = [(frame.record.g1_count, frame.corrected_edge_nm)
+        runs[label] = [(frame.record.edge_count, frame.corrected_edge_nm)
                        for frame in session_analysis.frames_of_kind(kind)
-                       if frame.edge is not None and frame.record.g1_count is not None]
+                       if frame.edge is not None and frame.record.edge_count is not None]
     return {label: points for label, points in runs.items() if points}
 
 
-def plot_g1_calibration(session_analysis, path):
+def plot_edge_calibration(session_analysis, path):
     fit = session_analysis.calibration
     if fit is None:
         return False
+    stage = session_analysis.stage
+    edge = stage.edge_motor
     figure = Figure(figsize=(12, 9))
     edge_axes, residual_axes, shift_axes, slope_axes = figure.subplots(2, 2).ravel()
     counts = np.linspace(min(fit.x_values) - 10, max(fit.x_values) + 10, 200)
-    master_g1_to_wl = session_analysis.master.get('manual_g1', {}).get('g1_to_wl')
+    master_edge_to_wl = session_analysis.master.get(stage.edge_entry, {}).get(f'{edge}_to_wl')
     for label, points in _run_points(session_analysis).items():
-        g1_counts, edges = np.array(points, dtype=float).T
-        edge_axes.plot(g1_counts, edges, 'o', markersize=4, color=RUN_COLOURS[label], label=label)
-        residual_axes.plot(g1_counts, edges - fit(g1_counts), 'o', markersize=4,
+        edge_counts, edges = np.array(points, dtype=float).T
+        edge_axes.plot(edge_counts, edges, 'o', markersize=4, color=RUN_COLOURS[label],
+                       label=label)
+        residual_axes.plot(edge_counts, edges - fit(edge_counts), 'o', markersize=4,
                            color=RUN_COLOURS[label], label=label)
     edge_axes.plot(counts, fit(counts), color='black', linewidth=1.2,
                    label=f'fit (order {len(fit.coefficients) - 1})')
-    if master_g1_to_wl is not None:
-        edge_axes.plot(counts, np.polyval(master_g1_to_wl, counts), '--', color=MASTER_COLOUR,
-                       linewidth=1.2, label='master g1_to_wl')
-    edge_axes.set_xlabel('g1 count (allmotors)')
+    if master_edge_to_wl is not None:
+        edge_axes.plot(counts, np.polyval(master_edge_to_wl, counts), '--', color=MASTER_COLOUR,
+                       linewidth=1.2, label=f'master {edge}_to_wl')
+    edge_axes.set_xlabel(f'{edge} count (allmotors)')
     edge_axes.set_ylabel('edge (nm, corrected axis)')
-    edge_axes.set_title('(a) the edge against g1', fontsize=10)
+    edge_axes.set_title(f'(a) the edge against {edge}', fontsize=10)
     edge_axes.legend(frameon=False, fontsize=8)
 
     rms = fit.residual_rms
     residual_axes.axhspan(-rms, rms, color='#dddddd', zorder=0, label=f'walk rms {rms:.3f} nm')
     residual_axes.axhline(0, color='black', linewidth=0.8)
-    residual_axes.set_xlabel('g1 count')
+    residual_axes.set_xlabel(f'{edge} count')
     residual_axes.set_ylabel('edge minus fit (nm)')
     residual_axes.set_title('(b) residuals: every run against the walk fit', fontsize=10)
     residual_axes.legend(frameon=False, fontsize=8)
@@ -121,7 +126,7 @@ def plot_g1_calibration(session_analysis, path):
     walk_nm_per_step = _nm_per_step_at(fit, walk_counts)
     _add_grating_step_axis(
         residual_axes, middle_nm_per_step,
-        f'{CALIBRATED_GRATING} steps at {middle_nm_per_step:.3f} nm/step '
+        f'{edge} steps at {middle_nm_per_step:.3f} nm/step '
         f'({walk_nm_per_step.min():.2f}-{walk_nm_per_step.max():.2f} over the walk)')
 
     centres = [summary for summary in session_analysis.centres
@@ -132,8 +137,9 @@ def plot_g1_calibration(session_analysis, path):
                          for summary in centres], 'o-', color=RUN_COLOURS['edge walk'])
     shift_axes.axhline(0, color='black', linewidth=0.8)
     shift_axes.set_xlabel('centre (nm)')
-    shift_axes.set_ylabel('new minus master g1 count (steps)')
-    shift_axes.set_title('(c) where the new calibration moves g1 for sg <centre>', fontsize=10)
+    shift_axes.set_ylabel(f'new minus master {edge} count (steps)')
+    shift_axes.set_title(f'(c) where the new calibration moves {edge} for '
+                         f'{stage.move_command} <centre>', fontsize=10)
 
     with_slopes = [summary for summary in session_analysis.centres
                    if summary.slope_nm_per_step is not None]
@@ -149,12 +155,12 @@ def plot_g1_calibration(session_analysis, path):
                       for wavelength in centre_range]
         slope_axes.plot(centre_range, np.polyval(derivative, fit_counts), color='black',
                         linewidth=1.0, label='fit')
-        if master_g1_to_wl is not None:
-            slope_axes.plot(centre_range, np.polyval(np.polyder(master_g1_to_wl), fit_counts), '--',
-                            color=MASTER_COLOUR, linewidth=1.0, label='master')
+        if master_edge_to_wl is not None:
+            slope_axes.plot(centre_range, np.polyval(np.polyder(master_edge_to_wl), fit_counts),
+                            '--', color=MASTER_COLOUR, linewidth=1.0, label='master')
         slope_axes.legend(frameon=False, fontsize=8)
     slope_axes.set_xlabel('edge (nm)')
-    slope_axes.set_ylabel('d edge / d g1 (nm per step)')
+    slope_axes.set_ylabel(f'd edge / d {edge} (nm per step)')
     slope_axes.set_title('(d) the edge\'s slope', fontsize=10)
     for axes in (edge_axes, residual_axes, shift_axes, slope_axes):
         axes.grid(**GRID_STYLE)
@@ -163,48 +169,55 @@ def plot_g1_calibration(session_analysis, path):
     return True
 
 
-def plot_edge_fits(session_analysis, path):
+def draw_edge_fit_panel(axes, frame, title):
+    """One frame's band signal with its fitted edge on `axes` (the panel of edge_fits.png and of
+    the manual review's overview): signal / plateau in blue, the fitted model in black, the edge
+    in red. A frame fitted by hand says so in its title."""
     from .edge_fit import edge_model
+    axes.axis('on')
+    axes.set_title(title + (' (by hand)' if frame.manual_selection is not None else ''),
+                   fontsize=8)
+    axes.tick_params(labelsize=6)
+    result = frame.result
+    if result is None or result.signal is None:
+        axes.text(0.5, 0.5, 'no band', ha='center', transform=axes.transAxes, fontsize=8)
+        return
+    if frame.edge is None:
+        axes.plot(result.wavelength_nm, result.signal, color='#999999', linewidth=0.6)
+        axes.text(0.5, 0.5, 'no edge fitted', ha='center', transform=axes.transAxes, fontsize=8)
+        axes.text(0.02, 0.02, result.edge_failure, transform=axes.transAxes, fontsize=5,
+                  wrap=True, va='bottom')
+        return
+    first, last = frame.edge.fit_window
+    pixels = np.arange(first, last, dtype=float)
+    scale = frame.edge.plateau
+    axes.plot(result.wavelength_nm[first:last], result.signal[first:last] / scale,
+              color=RUN_COLOURS['edge walk'], linewidth=0.8)
+    axes.plot(result.wavelength_nm[first:last],
+              edge_model(pixels, *frame.edge.parameters) / scale, color='black', linewidth=0.8)
+    axes.axvline(frame.edge.edge_nm, color='#d62728', linewidth=1.0, zorder=3)
+    axes.text(0.02, 0.92, f'{frame.edge.edge_nm:.2f} nm\nw {frame.edge.width_nm:.2f}',
+              transform=axes.transAxes, fontsize=6, va='top')
+
+
+def plot_edge_fits(session_analysis, path):
     walk = [frame for frame in session_analysis.frames_of_kind(EDGE_WALK)
             if not frame.record.frame_name.is_edge_free and frame.result is not None]
     if not walk:
         return False
     centres = sorted({frame.record.frame_name.centre_nm for frame in walk})
-    offsets = sorted({frame.record.frame_name.g1_offset_steps for frame in walk})
+    offsets = sorted({frame.record.frame_name.edge_offset_steps for frame in walk})
     figure = Figure(figsize=(2.6 * len(offsets), 1.9 * len(centres)))
     grid = figure.subplots(len(centres), len(offsets), squeeze=False)
     for axes in grid.ravel():
         axes.axis('off')
     for frame in walk:
         row = centres.index(frame.record.frame_name.centre_nm)
-        column = offsets.index(frame.record.frame_name.g1_offset_steps)
-        axes = grid[row, column]
-        axes.axis('on')
-        axes.set_title(f'{frame.record.frame_name.centre_nm} nm, g1 '
-                       f'{frame.record.frame_name.g1_offset_steps:+d}', fontsize=8)
-        axes.tick_params(labelsize=6)
-        result = frame.result
-        if result.signal is None:
-            axes.text(0.5, 0.5, 'no band', ha='center', transform=axes.transAxes, fontsize=8)
-            continue
-        if frame.edge is None:
-            axes.plot(result.wavelength_nm, result.signal, color='#999999', linewidth=0.6)
-            axes.text(0.5, 0.5, 'no edge fitted', ha='center', transform=axes.transAxes,
-                      fontsize=8)
-            axes.text(0.02, 0.02, result.edge_failure, transform=axes.transAxes, fontsize=5,
-                      wrap=True, va='bottom')
-            continue
-        first, last = frame.edge.fit_window
-        pixels = np.arange(first, last, dtype=float)
-        scale = frame.edge.plateau
-        axes.plot(result.wavelength_nm[first:last], result.signal[first:last] / scale,
-                  color=RUN_COLOURS['edge walk'], linewidth=0.8)
-        axes.plot(result.wavelength_nm[first:last],
-                  edge_model(pixels, *frame.edge.parameters) / scale, color='black',
-                  linewidth=0.8)
-        axes.axvline(frame.edge.edge_nm, color='#d62728', linewidth=1.0, zorder=3)
-        axes.text(0.02, 0.92, f'{frame.edge.edge_nm:.2f} nm\nw {frame.edge.width_nm:.2f}',
-                  transform=axes.transAxes, fontsize=6, va='top')
+        column = offsets.index(frame.record.frame_name.edge_offset_steps)
+        draw_edge_fit_panel(grid[row, column], frame,
+                            f'{frame.record.frame_name.centre_nm} nm, '
+                            f'{session_analysis.stage.edge_motor} '
+                            f'{frame.record.frame_name.edge_offset_steps:+d}')
     figure.suptitle('Band signal / plateau (blue) and the fitted edge (black); red = edge',
                     fontsize=9)
     figure.tight_layout()
@@ -224,7 +237,7 @@ def plot_steps_and_repeatability(session_analysis, path):
     for run_number, steps in enumerate(step_runs):
         colour = SINGLE_STEP_RUN_COLOURS[run_number % len(SINGLE_STEP_RUN_COLOURS)]
         run_label = f' ({steps.label})' if len(step_runs) > 1 else ''
-        offsets, edges = np.array(steps.g1_offsets), np.array(steps.edges_nm)
+        offsets, edges = np.array(steps.edge_offsets), np.array(steps.edges_nm)
         turn = steps.turn_index
         line = np.polyfit(offsets[:turn + 1], edges[:turn + 1], 1)
         way_up = slice(0, turn + 1)
@@ -245,7 +258,7 @@ def plot_steps_and_repeatability(session_analysis, path):
     if not step_runs:
         _mark_empty(residual_axes, 'no single-step run in this session')
         _mark_empty(size_axes, 'no single-step run in this session')
-    residual_axes.set_xlabel('g1 offset (steps)')
+    residual_axes.set_xlabel(f'{session_analysis.stage.edge_motor} offset (steps)')
     residual_axes.set_ylabel('edge minus way-up line (nm)')
     residual_axes.set_title('(a) single steps', fontsize=10)
     size_axes.set_xlabel('step number (way up)')
@@ -263,15 +276,16 @@ def plot_steps_and_repeatability(session_analysis, path):
         visit_axes.set_xticks(range(4))
         visit_axes.set_xticklabels(['start', 'nothing moved', 'TRIAX alone', 'gratings alone'])
         visit_axes.axhline(0, color='black', linewidth=0.8)
-        repeat_counts = [frame.record.g1_count
+        repeat_counts = [frame.record.edge_count
                          for frame in session_analysis.frames_of_kind('repeatability')
-                         if frame.record.g1_count is not None]
+                         if frame.record.edge_count is not None]
         if session_analysis.calibration is not None and repeat_counts:
             repeat_nm_per_step = float(_nm_per_step_at(session_analysis.calibration,
                                                        np.median(repeat_counts)))
             _add_grating_step_axis(visit_axes, repeat_nm_per_step,
-                                   f'{CALIBRATED_GRATING} steps at {repeat_nm_per_step:.3f} '
-                                   f'nm/step ({repeatability.centre_nm} nm)')
+                                   f'{session_analysis.stage.edge_motor} steps at '
+                                   f'{repeat_nm_per_step:.3f} nm/step '
+                                   f'({repeatability.centre_nm} nm)')
     else:
         _mark_empty(visit_axes, 'no repeatability run in this session')
     visit_axes.set_ylabel(f'edge minus {reference_label} (nm)')
@@ -313,15 +327,20 @@ def plot_widths_and_band(session_analysis, path):
         width_axes.plot([frame.corrected_edge_nm for frame in frames],
                         [frame.edge.width_nm for frame in frames], 'o', color=colours[centre],
                         label=f'{centre} nm')
-        row_axes.plot([frame.record.frame_name.g1_offset_steps for frame in frames],
+        row_axes.plot([frame.record.frame_name.edge_offset_steps for frame in frames],
                       [frame.result.band_row_at_centre for frame in frames], 'o-',
                       color=colours[centre], label=f'{centre} nm')
     width_axes.set_xlabel('edge (nm)')
     width_axes.set_ylabel('edge width, FWHM-equivalent (nm)')
     width_axes.set_title('(a) edge width', fontsize=10)
-    row_axes.set_xlabel('g1 offset (steps), g2 following')
+    stage = session_analysis.stage
+    edge, follower = stage.edge_motor, stage.follower_motor
+    row_axes.set_xlabel(f'{edge} offset (steps), {follower} following')
     row_axes.set_ylabel('band centre row')
-    row_axes.set_title('(b) band row: flat means g2 follows g1 at the right ratio', fontsize=10)
+    row_axes.set_title(f'(b) band row: flat means {follower} follows {edge} at the right ratio'
+                       if stage.band_row_tracks_pointing else
+                       f'(b) band row: not expected to follow {follower}\'s pointing (no '
+                       'periscope after this stage)', fontsize=10)
     for axes in (width_axes, row_axes):
         axes.grid(**GRID_STYLE)
         axes.legend(frameon=False, fontsize=7)
@@ -331,7 +350,7 @@ def plot_widths_and_band(session_analysis, path):
 
 
 PLOTS = {
-    'g1_calibration.png': plot_g1_calibration,
+    '{edge}_calibration.png': plot_edge_calibration,
     'edge_fits.png': plot_edge_fits,
     'steps_and_repeatability.png': plot_steps_and_repeatability,
     'widths_and_band.png': plot_widths_and_band,
@@ -339,10 +358,12 @@ PLOTS = {
 
 
 def save_all_plots(session_analysis, directory):
-    """Draw every plot that has data; returns the paths written."""
+    """Draw every plot that has data; returns the paths written. '{edge}' in a file name is
+    the stage's edge motor (g1_calibration.png for stage 1)."""
     written = []
     for file_name, plot in PLOTS.items():
-        path = os.path.join(directory, file_name)
+        path = os.path.join(directory,
+                            file_name.format(edge=session_analysis.stage.edge_motor))
         if plot(session_analysis, path):
             written.append(path)
     return written

@@ -71,8 +71,8 @@ class BandTrack:
     first_row: float                # the band's lowest and highest predicted row over the scan
     last_row: float
 
-    def row(self, g2_count):
-        return float(np.polyval(self.row_at_middle, g2_count))
+    def row(self, follower_count):
+        return float(np.polyval(self.row_at_middle, follower_count))
 
 
 @dataclass
@@ -134,7 +134,7 @@ def track_band(images, g2_counts, settings=PinholeScanSettings()):
     """BandTrack from the frames whose band is found, or None if too few are."""
     counts, rows, slants, weights = [], [], [], []
     middle_column = images[0].shape[1] // 2
-    for image, g2_count in zip(images, g2_counts):
+    for image, follower_count in zip(images, g2_counts):
         estimate = brightest_band_row(image)
         provisional = remove_flank_background(
             image, np.full(image.shape[1], estimate, dtype=float), settings.band)
@@ -143,7 +143,7 @@ def track_band(images, g2_counts, settings=PinholeScanSettings()):
                                 settings.band)
         if line is None:
             continue
-        counts.append(float(g2_count))
+        counts.append(float(follower_count))
         rows.append(float(np.polyval(line, middle_column)))
         slants.append(float(line[0]))
         weights.append(float(np.percentile(image, 99.9) - np.median(image)))
@@ -165,8 +165,8 @@ def scan_light(images, wavelength_nm, g2_counts, band_track, settings=PinholeSca
     columns = np.arange(images[0].shape[1])
     middle_column = len(columns) // 2
     signals = []
-    for image, g2_count in zip(images, g2_counts):
-        centre_rows = band_track.row(g2_count) + band_track.slant_rows_per_column * \
+    for image, follower_count in zip(images, g2_counts):
+        centre_rows = band_track.row(follower_count) + band_track.slant_rows_per_column * \
             (columns - middle_column)
         cleaned = remove_flank_background(image, centre_rows, settings.band)
         signals.append(band_rows_sum(cleaned, centre_rows, settings.band.band_half_height_rows))
@@ -189,3 +189,16 @@ def scan_light(images, wavelength_nm, g2_counts, band_track, settings=PinholeSca
     return ScanLight(g2_counts=np.asarray(g2_counts, dtype=float), total_light=total_light,
                      block_wavelengths_nm=block_wavelengths, block_light=block_light,
                      lit_columns=lit_columns)
+
+
+def centre_at_wavelength(block_wavelengths, block_fits, centre_nm):
+    """(centre count at centre_nm, its uncertainty, slope steps/nm) from the block centres'
+    straight line, or None when fewer than two blocks have a centre."""
+    points = [(wavelength, fit.centre_count, max(fit.centre_uncertainty, 1e-3))
+              for wavelength, fit in zip(block_wavelengths, block_fits) if fit is not None]
+    if len(points) < 2:
+        return None
+    wavelengths, centres, uncertainties = (np.array(column) for column in zip(*points))
+    coefficients, covariance = np.polyfit(wavelengths - centre_nm, centres, 1,
+                                          w=1 / uncertainties, cov='unscaled')
+    return float(coefficients[1]), float(np.sqrt(covariance[1, 1])), float(coefficients[0])

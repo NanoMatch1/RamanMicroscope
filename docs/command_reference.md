@@ -2,7 +2,7 @@
 
 _Generated from the command docstrings by `tools/build_command_reference.py`; do not edit by hand. Change the docstring and re-run the script._
 
-_Built from git 46baa96 on feature/calibration-repeat-and-docs, with uncommitted changes._
+_Built from git c36da18 on feature/calibration-repeat-and-docs, with uncommitted changes._
 
 Type a command and its arguments at the prompt, separated by spaces, e.g. `st 800`. `help` prints the same text; `exit` closes the camera and quits.
 
@@ -70,7 +70,11 @@ line is not a known command (or a motor label with a whole number of steps). The
 - Ctrl+C stops the run after the current command, leaving the application running;
 - every command, its time and its result go to a run log in data/runfile_logs/,
   written as the run goes, so a stopped run still has its record; its header names the
-  software and the calibration in use.
+  software and the calibration in use;
+- every frame the run saves goes into a folder of its own beside the log,
+  data/runfile_logs/<log name>/, which the log's header names: a log and its frames are
+  one unit to archive (copy both), and the analysis reads exactly that run's frames.
+  Typed commands outside a run file still save into data/<frame name>/.
 Typed commands are lower-cased, so the file name is too; on the lab PC (Windows) the
 case of a path does not matter. `python -m filter_calibration plan` writes the run
 files for the stage 1 cutoff-edge calibration, and `python -m filter_calibration fit`
@@ -1121,7 +1125,14 @@ from the repository root.
 
     python -m filter_calibration plan --exposure 15 --axis-exposure 15
         writes the run files to data/runfiles/ (see run_files.py): the edge session's four, and
-        the two g2 pinhole scans
+        the two g2 pinhole scans. Every file aims the TRIAX at a centre with the same 'st' value
+    python -m filter_calibration plan --triax-positions-from data/runfiles/stage1_edge_walk.txt
+        the same, with the 'st' values copied from that edge walk (which this run replaces), for
+        a walk whose positions were kept or edited by hand
+    python -m filter_calibration plan --stage 2 --exposure 1 --axis-exposure 15
+        the same for stage 2 (g3, g4 following, 'sm'; files stage2_*.txt, no pinhole scans). The
+        stage of a session is read from its frames' names, so fit, manual and bundle need no
+        option for it
     python -m filter_calibration fit data/runfile_logs/stage1_*_20261201_*.txt
         analyses the edge session those run logs recorded (here, every stage 1 run of
         2026-12-01): report, results.json and plots in
@@ -1133,10 +1144,34 @@ from the repository root.
         analyses g2 pinhole scans (taken after the g1 calibration was applied): the g2 offset,
         in data/filter_calibration_reports/stage1_g2_<time>/; --apply writes it to manual_g2
 
-`fit` and `fit-g2` save their plots unless --no-plots is given (for headless runs). They expand
-wildcards themselves (the Windows command prompt does not), and find the frames under
---data-directory (default data/) by the names in the logs. Pass every run log of the session,
-and only that session's (older runs have the same frame names): the walk gives the
+    python -m filter_calibration manual data/runfile_logs/stage1_*_20261201_*.txt
+        the same analysis, but first shows every fit in a window and lets you choose the band's
+        rows and the fit's columns by hand for the frames that need it: those with no band or no
+        edge, an edge wider than --width-limit-nm (2) or narrower than --minimum-width-nm, or
+        far from where the frame's neighbours put it; add a frame with --review <name> (repeatable). The
+        choices are written to manual_selections.json in the report folder, the report lists
+        them and a gate check warns about them.
+    python -m filter_calibration manual <logs> --overrides <report folder>/manual_selections.json
+        replays those choices with no window (refuses frames that changed since). Takes `fit`'s
+        options too, including --apply. The window shows where each frame's neighbours put the
+        edge while you choose; --hide-prediction hides it (manual_review.py says why).
+
+    python -m filter_calibration fit-g4 data/runfile_logs/stage2_g4_slit_scan_*.txt
+        stage 2: where g4 points best through the narrowed TRIAX slit at each centre, against the
+        calibration in use, and whether g4 follows g3 (g4_slit_analysis.py); a report in
+        data/filter_calibration_reports/stage2_g4_<time>/, nothing to apply
+    python -m filter_calibration bundle data/runfile_logs/stage1_*_20261201_*.txt             --session 2026-12-01_stage1-edge-<what> [--include data/s1ref_*]
+        copies the session (run logs, their frames, the master calibration the logs record) into
+        a new raman-notebook bench session folder, with a checksum manifest and a README
+        skeleton, and fits it there (bench_session_bundle.py). Commits nothing.
+
+`fit`, `manual` and `fit-g2` save their plots unless --no-plots is given (for headless runs). They expand
+wildcards themselves (the Windows command prompt does not). Each run's frames are in the folder its
+log's header names (`# data folder: <log name>`: the folder of that name beside the log, in
+data/runfile_logs/, then under --data-directory, so a log archived with its folder needs no
+option); a log from before that line existed has its frames searched for by name under the whole
+--data-directory instead. Pass every run log of the session,
+and only that session's: the walk gives the
 calibration, the axis references correct it, and the single steps and the repeatability run
 are checked against it. Re-running the command in a report gives the same result from the same
 files; results.json records each file's SHA-256.
