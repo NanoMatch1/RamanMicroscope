@@ -157,9 +157,9 @@ full walk (87000-121000 steps) the wavelength on the reference pixel is ~0.3
 nm from any quadratic in steps, and needs a cubic to get to ~0.1 nm (2026-11-10
 data, section 3.4). Fit the Ar-Hg walk with `speccalfit curvature
 triaxorder=3` (the dispersion term is on by default); the TRIAX-shape gate
-reports which order the data supports. (The axis in use, fitted 2026-12-04, is
-order 5 over TRIAX 86865-118847; walks keep their centres inside that range,
-as [how to calibrate](how_to_calibrate.md) section 1 says.)
+reports which order the data supports. Walks keep their centres inside the
+range the axis was fitted over (`calibrated_triax_drive_steps` in the master),
+as [how to calibrate](how_to_calibrate.md) section 1 says.
 
 **Why the axis inverse is computed, not fitted.** The old calibrations stored
 each conversion and its inverse (`wl_to_g1` and `g1_to_wl`, ...) as two

@@ -541,14 +541,14 @@ def axis_reference(lines=7, spread_nm=0.003, slit_um=20.0, correction_nm=-0.1):
                            lines_used=list(range(lines)))
 
 
-def test_axis_gate_names_a_one_line_reference_at_a_centre_outside_the_fit_without_warning():
-    """960 nm had one argon line and no walk edge (2026-12-07): the report says so and the
-    verdict stays PASS, since that reference corrects no edge in the fit."""
+def test_axis_gate_warns_for_a_one_line_reference_at_a_centre_outside_the_fit_and_says_so():
+    """960 nm had one argon line and no walk edge (2026-12-07): the gate still warns (weak signal
+    is not skipped), and the report says that centre is not in the fit."""
     from filter_calibration.calibration_checks import check_axis_references, EdgeCheckLimits
     result = check_axis_references(
         axis_gate_inputs([720, 760], {720: axis_reference(), 760: axis_reference(),
                                       960: axis_reference(lines=1)}), EdgeCheckLimits())
-    assert result.verdict == 'PASS'
+    assert result.verdict == 'WARN'
     assert '2 of 2 centres corrected' in result.summary
     assert '960 nm: only 1 line (minimum 3)' in result.summary
     assert 'not in the fit' in result.summary
@@ -750,6 +750,22 @@ def edit_walk_positions(walk_path, new_st_by_old_st):
               for line in lines]
     with open(walk_path, 'w') as walk_file:
         walk_file.write('\n'.join(edited) + '\n')
+
+
+def test_plans_default_centres_lie_inside_the_master_axis_fitted_range():
+    """Every default centre, put mid-chip, lies inside the TRIAX range the master's wavelength
+    axis was fitted over: outside it the axis is extrapolated. Fails when a new axis is fitted
+    over a narrower range, so the defaults are revisited with it."""
+    from wavelength_calibration.wavelength_axis_model import WavelengthAxisModel
+    with open(run_files.MASTER_CALIBRATION_PATH) as master_file:
+        axis_model = WavelengthAxisModel.from_dict(json.load(master_file)['wavelength_axis'])
+    assert axis_model.metadata.get('calibrated_triax_drive_steps'), 'master records no range'
+    steps_outside_by_centre = {
+        centre_nm: axis_model.steps_outside_calibrated_range(axis_model.triax_steps_for_wavelength(
+            centre_nm, at_pixel=run_files.CHIP_CENTRE_PIXEL))
+        for centre_nm in run_files.DEFAULT_TRIAX_CENTRES_NM}
+    assert all(steps == 0 for steps in steps_outside_by_centre.values()), steps_outside_by_centre
+    assert 960 not in run_files.DEFAULT_TRIAX_CENTRES_NM
 
 
 def test_plan_copies_the_edge_walks_triax_positions_into_every_other_run_file(workspace):

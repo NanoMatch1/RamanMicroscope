@@ -12,6 +12,14 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## `plan`'s default centres stop at 920 nm (2026-12-08)
+
+- `python -m filter_calibration plan` no longer adds a 960 nm centre by default: 960 nm mid-chip
+  lies just past the TRIAX range the wavelength axis is fitted over, and the lamp gives little
+  light there (RAM-F10s). `--centres` still takes it. A test checks every default centre lies
+  inside the master axis's fitted range.
+
+
 ## Axis references gate names its problem (2026-12-07)
 
 - The `axis references` gate now says which centre has which problem (too few lines, scatter, a
@@ -20,7 +28,8 @@ fixes.
   causes ("no run log given", "slit not at 50 um") for any warning, which read as if the
   references had not been applied.
 - A problem at a centre the walk has no edge at (960 nm: one argon line on 2026-12-07) is named in
-  the summary but no longer makes the gate WARN: that reference corrects no edge in the fit.
+  the summary as not in the fit. It still makes the gate WARN (2026-12-08: a briefly added
+  exemption was removed; weak signal is to be seen, not skipped).
 
 
 ## Stage 2: fit residual without a pass line; the g4 slit scan (2026-12-07)

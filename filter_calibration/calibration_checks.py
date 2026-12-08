@@ -241,8 +241,9 @@ AXIS_PROBLEM_ADVICE = {
 @edge_calibration_check('axis references')
 def check_axis_references(session_analysis, limits):
     """Every centre of the walk needs a reference with enough lines, little scatter and a narrow
-    slit. A problem at a centre the walk has no edge at (960 nm often) is named in the summary but
-    does not change the verdict: that reference corrects no edge in the fit."""
+    slit. A problem at any reference warns, including one at a centre the walk has no edge at:
+    weak signal is something to be aware of, not to skip. The summary says which problems are
+    at centres outside the fit, so the reader can judge them."""
     walk_centres = sorted({summary.centre_nm for summary in session_analysis.centres})
     references = session_analysis.axis_references
     problems = []                                   # (centre, kind, text)
@@ -289,9 +290,9 @@ def check_axis_references(session_analysis, limits):
     if outside_fit:
         summary += ('; not in the fit (no walk edge at that centre): '
                     + ', '.join(f'{centre} nm: {text}' for centre, _, text in outside_fit))
-    if not in_fit:
+    if not problems:
         return CheckResult('axis references', PASS, summary, details)
-    kinds_in_order = list(dict.fromkeys(kind for _, kind, _ in in_fit))
+    kinds_in_order = list(dict.fromkeys(kind for _, kind, _ in in_fit + outside_fit))
     return CheckResult(
         'axis references', WARN, summary, details,
         likely_causes=[AXIS_PROBLEM_ADVICE[kind][0] for kind in kinds_in_order],

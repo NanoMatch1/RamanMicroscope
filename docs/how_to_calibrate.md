@@ -96,11 +96,12 @@ speccalapply curvature triaxorder=3  only if no gate failed
 
 **The fitted range.** The axis is only trusted between the TRIAX positions its line walk
 covered (`calibrated_triax_drive_steps` in the master); outside them the polynomial
-extrapolates, badly at high order (calibration guide, section 3). The axis in use (fitted
-2026-12-04) is order 5 over TRIAX 86865-118847, so keep every walk's TRIAX centres inside that
-range: the 960 nm centre (TRIAX about 120527) is outside it, and is dim there anyway, so it is
-not worth extending the walk to cover it for now. Whether order 5 rather than 3 was chosen on
-purpose is an open question in the logs.
+extrapolates, badly at high order (calibration guide, section 3). Keep every walk's TRIAX
+centres inside that range. `plan`'s default centres stop at 920 nm: 960 nm mid-chip lies just
+past the end of the line walks so far, and the lamp gives little light there, so it is not
+worth extending the walk to cover it for now. The axes fitted in December 2026 are order 5
+rather than the order 3 recommended here; whether that is on purpose is an open question in
+the logs.
 
 Reports and their plots go to `data/calibration_fit_reports/`. To fit saved walks outside the
 application:

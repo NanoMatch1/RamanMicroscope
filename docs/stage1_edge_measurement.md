@@ -172,9 +172,8 @@ Useful numbers:
    - Choose `--exposure` after step 6 below, and re-run the command if it changes.
      `--axis-exposure` is for the Ar-Hg frames at 50 um (15 s was right on 2026-11-18).
    - `--centres 760 800 840 ...` sets the centre wavelengths, if the lamp or camera do not
-     reach the full 720-960 nm. Keep the centres inside the wavelength axis's fitted TRIAX
-     range (how to calibrate, section 1): with the axis fitted on 2026-12-04, 960 nm is outside
-     it.
+     reach the full 720-920 nm. Keep the centres inside the wavelength axis's fitted TRIAX
+     range (how to calibrate, section 1); the defaults are.
 2. Laser off or blocked.
 3. Stage 2's **intermediate slit** removed: the slit between g3 and g4, in the stage nearest the
    spectrograph. Stage 1's mirror stays in place. If the slit stays in, its edge hides stage 1's

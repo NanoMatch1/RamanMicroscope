@@ -92,7 +92,9 @@ from .stages import STAGE_1, STAGE_2, STAGES
 
 REPOSITORY_DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUTPUT_DIRECTORY = os.path.join(REPOSITORY_DIRECTORY, 'data', 'runfiles')
-DEFAULT_TRIAX_CENTRES_NM = (720, 760, 800, 840, 880, 920, 960)
+# Inside the wavelength axis's fitted TRIAX range: 960 nm mid-chip lies just past the end of the
+# line walks, and the lamp gives little light there (RAM-F10s), so it is not a default centre.
+DEFAULT_TRIAX_CENTRES_NM = (720, 760, 800, 840, 880, 920)
 CHIP_CENTRE_PIXEL = 512             # PIXIS 1024 columns
 MICROSCOPE_CONFIG_PATH = os.path.join(REPOSITORY_DIRECTORY, 'microscope_config.json')
 MASTER_CALIBRATION_PATH = os.path.join(REPOSITORY_DIRECTORY, 'calibration',
