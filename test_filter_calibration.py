@@ -417,6 +417,63 @@ def test_without_axis_references_the_edges_are_off_by_the_axis_error_and_it_warn
     assert verdicts(run_edge_checks(session_analysis))['axis references'] == WARN
 
 
+def axis_gate_inputs(walk_centres, references):
+    """What check_axis_references reads: the walk's centres and {centre: reference}."""
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        centres=[SimpleNamespace(centre_nm=centre) for centre in walk_centres],
+        axis_references=references)
+
+
+def axis_reference(lines=7, spread_nm=0.003, slit_um=20.0, correction_nm=-0.1):
+    from types import SimpleNamespace
+    return SimpleNamespace(correction_nm=correction_nm, spread_nm=spread_nm, slit_width_um=slit_um,
+                           lines_used=list(range(lines)))
+
+
+def test_axis_gate_names_a_one_line_reference_at_a_centre_outside_the_fit_without_warning():
+    """960 nm had one argon line and no walk edge (2026-12-07): the report says so and the
+    verdict stays PASS, since that reference corrects no edge in the fit."""
+    from filter_calibration.calibration_checks import check_axis_references, EdgeCheckLimits
+    result = check_axis_references(
+        axis_gate_inputs([720, 760], {720: axis_reference(), 760: axis_reference(),
+                                      960: axis_reference(lines=1)}), EdgeCheckLimits())
+    assert result.verdict == 'PASS'
+    assert '2 of 2 centres corrected' in result.summary
+    assert '960 nm: only 1 line (minimum 3)' in result.summary
+    assert 'not in the fit' in result.summary
+    assert any('960 nm' in detail and 'not in the fit' in detail for detail in result.details)
+
+
+def test_axis_gate_warns_for_a_one_line_reference_at_a_walk_centre_with_matching_advice():
+    from filter_calibration.calibration_checks import check_axis_references, EdgeCheckLimits
+    result = check_axis_references(
+        axis_gate_inputs([720, 760], {720: axis_reference(), 760: axis_reference(lines=1)}),
+        EdgeCheckLimits())
+    assert result.verdict == 'WARN'
+    assert '760 nm: only 1 line (minimum 3)' in result.summary
+    assert any('<- only 1 line' in detail for detail in result.details)
+    assert len(result.likely_causes) == 1 and 'few argon lines' in result.likely_causes[0]
+    assert not any('slit' in cause or 'run log' in cause for cause in result.likely_causes)
+
+
+def test_axis_gate_slit_scatter_and_missing_reference_each_get_their_own_advice():
+    from filter_calibration.calibration_checks import check_axis_references, EdgeCheckLimits
+    limits = EdgeCheckLimits()
+    wide = check_axis_references(
+        axis_gate_inputs([720], {720: axis_reference(slit_um=500.0)}), limits)
+    assert wide.verdict == 'WARN' and 'slit 500 um' in wide.summary
+    assert 'about 50 um' in wide.likely_causes[0]
+    scattered = check_axis_references(
+        axis_gate_inputs([720], {720: axis_reference(spread_nm=0.2)}), limits)
+    assert scattered.verdict == 'WARN' and 'spread 0.200 nm' in scattered.summary
+    missing = check_axis_references(axis_gate_inputs([720, 760], {720: axis_reference()}), limits)
+    assert missing.verdict == 'WARN' and 'uncorrected: [760]' in missing.summary
+    assert 'no reference frame' in missing.summary and 'run log' in missing.likely_causes[0]
+    clean = check_axis_references(axis_gate_inputs([720], {720: axis_reference()}), limits)
+    assert clean.verdict == 'PASS' and clean.summary == '1 of 1 centres corrected'
+
+
 def test_an_edge_that_does_not_move_with_g1_fails(workspace):
     """The intermediate slit left in: the edge on the CCD is that slit's, fixed (2026-11-17)."""
     bench = SimulatedStage1Bench(true_g1_to_edge_nm=(0.0, -0.01, 803.0), **SMALL_BENCH)

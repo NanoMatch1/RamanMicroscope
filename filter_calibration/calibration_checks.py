@@ -170,39 +170,92 @@ def check_fit_residual(session_analysis, limits):
         what_to_try=['take the axis references', 'look at that frame in edge_fits.png'])
 
 
+# What each problem with an axis reference is, and what could cause it / what to try (the gate
+# prints the lines of the kinds that occurred, not a fixed list).
+NO_REFERENCE, NO_LINE, FEW_LINES, SCATTER, WIDE_SLIT = (
+    'no reference', 'no usable line', 'few lines', 'scatter', 'wide slit')
+AXIS_PROBLEM_ADVICE = {
+    NO_REFERENCE: (
+        'no stage1_axis_references run log given, or it was not run at this centre',
+        'run stage1_axis_references.txt with the Ar-Hg lamp and the slit at about 50 um, and '
+        'pass its log too; uncorrected, each centre can be off by about 0.1-0.2 nm, more if the '
+        'TRIAX zero moved'),
+    NO_LINE: (
+        'no argon line was found on the chip at this centre (lamp off or too faint at this '
+        'exposure, or the TRIAX was not where the run file puts it)',
+        'look at the axis frame of this centre; take it again with a longer --axis-exposure'),
+    FEW_LINES: (
+        'few argon lines fall on the chip at this centre, or they are too faint at the exposure '
+        'used: the correction rests on the lines left',
+        'compare this centre\'s correction with its neighbours\'; a longer --axis-exposure may '
+        'bring up more lines'),
+    SCATTER: (
+        'the lines disagree: one was fitted on a blend or on noise',
+        'look at the lines used for this centre in the report and at its axis frame'),
+    WIDE_SLIT: (
+        'the slit was not closed to about 50 um for the Ar-Hg frames',
+        'set the TRIAX slit to about 50 um by hand before running stage1_axis_references.txt'),
+}
+
+
 @edge_calibration_check('axis references')
 def check_axis_references(session_analysis, limits):
-    centres = sorted({summary.centre_nm for summary in session_analysis.centres})
+    """Every centre of the walk needs a reference with enough lines, little scatter and a narrow
+    slit. A problem at a centre the walk has no edge at (960 nm often) is named in the summary but
+    does not change the verdict: that reference corrects no edge in the fit."""
+    walk_centres = sorted({summary.centre_nm for summary in session_analysis.centres})
     references = session_analysis.axis_references
-    missing = [centre for centre in centres if centre not in references or
-               references[centre].correction_nm is None]
-    details, verdict = [], PASS
+    problems = []                                   # (centre, kind, text)
+    for centre in walk_centres:
+        if centre not in references:
+            problems.append((centre, NO_REFERENCE, 'no reference frame'))
+    detail_lines = []
     for centre, reference in sorted(references.items()):
         if reference.correction_nm is None:
-            details.append(f'{centre} nm: no usable line')
+            problems.append((centre, NO_LINE, 'no usable line'))
+            detail_lines.append((centre, f'{centre} nm: no usable line'))
             continue
         line_count = len(reference.lines_used)
-        details.append(f'{centre} nm: correction {reference.correction_nm:+.3f} nm, spread '
-                       f'{reference.spread_nm:.3f} nm over {line_count} lines, slit '
-                       f'{reference.slit_width_um} um')
-        if reference.spread_nm > limits.axis_spread_warn_nm or \
-                line_count < limits.minimum_axis_lines or \
-                (reference.slit_width_um or 0) > limits.axis_slit_warn_um:
-            verdict = WARN
-    if missing:
-        verdict = WARN
-    summary = (f'{len(centres) - len(missing)} of {len(centres)} centres corrected'
-               + (f'; uncorrected: {missing}' if missing else ''))
-    if verdict == PASS:
+        centre_problems = []
+        if reference.spread_nm > limits.axis_spread_warn_nm:
+            centre_problems.append((SCATTER, f'spread {reference.spread_nm:.3f} nm (limit '
+                                             f'{limits.axis_spread_warn_nm:g} nm)'))
+        if line_count < limits.minimum_axis_lines:
+            centre_problems.append((FEW_LINES, f'only {line_count} line'
+                                               f'{"" if line_count == 1 else "s"} (minimum '
+                                               f'{limits.minimum_axis_lines})'))
+        if (reference.slit_width_um or 0) > limits.axis_slit_warn_um:
+            centre_problems.append((WIDE_SLIT, f'slit {reference.slit_width_um:g} um (limit '
+                                               f'{limits.axis_slit_warn_um:g} um)'))
+        problems += [(centre, kind, text) for kind, text in centre_problems]
+        line = (f'{centre} nm: correction {reference.correction_nm:+.3f} nm, spread '
+                f'{reference.spread_nm:.3f} nm over {line_count} lines, slit '
+                f'{reference.slit_width_um} um')
+        if centre_problems:
+            line += '  <- ' + '; '.join(text for _, text in centre_problems)
+        if centre not in walk_centres:
+            line += f'  [no walk edge at {centre} nm: not in the fit]'
+        detail_lines.append((centre, line))
+    details = [line for _, line in detail_lines]
+
+    in_fit = [problem for problem in problems if problem[0] in walk_centres]
+    outside_fit = [problem for problem in problems if problem[0] not in walk_centres]
+    uncorrected = [centre for centre in walk_centres
+                   if centre not in references or references[centre].correction_nm is None]
+    summary = f'{len(walk_centres) - len(uncorrected)} of {len(walk_centres)} centres corrected'
+    if uncorrected:
+        summary += f'; uncorrected: {uncorrected}'
+    summary += ''.join(f'; {centre} nm: {text}' for centre, _, text in in_fit)
+    if outside_fit:
+        summary += ('; not in the fit (no walk edge at that centre): '
+                    + ', '.join(f'{centre} nm: {text}' for centre, _, text in outside_fit))
+    if not in_fit:
         return CheckResult('axis references', PASS, summary, details)
+    kinds_in_order = list(dict.fromkeys(kind for _, kind, _ in in_fit))
     return CheckResult(
-        'axis references', verdict, summary, details,
-        likely_causes=['no stage1_axis_references run log given, or it was not run',
-                       'the slit was not closed to about 50 um for the Ar-Hg frames'],
-        what_to_try=['run stage1_axis_references.txt with the Ar-Hg lamp and the slit at about '
-                     '50 um, and pass its log too',
-                     'uncorrected, each centre can be off by about 0.1-0.2 nm, more if the '
-                     'TRIAX zero moved'])
+        'axis references', WARN, summary, details,
+        likely_causes=[AXIS_PROBLEM_ADVICE[kind][0] for kind in kinds_in_order],
+        what_to_try=[AXIS_PROBLEM_ADVICE[kind][1] for kind in kinds_in_order])
 
 
 @edge_calibration_check('slit width')

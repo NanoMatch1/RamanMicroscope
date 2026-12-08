@@ -12,6 +12,16 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Axis references gate names its problem (2026-12-07)
+
+- The `axis references` gate now says which centre has which problem (too few lines, scatter, a
+  wide slit, no reference or no usable line) in its summary and in the centre's detail line, and
+  prints the likely causes and advice for those problems only. It used to print the same two
+  causes ("no run log given", "slit not at 50 um") for any warning, which read as if the
+  references had not been applied.
+- A problem at a centre the walk has no edge at (960 nm: one argon line on 2026-12-07) is named in
+  the summary but no longer makes the gate WARN: that reference corrects no edge in the fit.
+
 ## g1 fit residual gate: pass <= 0.20 nm, fail > 0.30 nm (2026-12-07)
 
 Branch `feature/calibration-repeat-and-docs`. DECISIONS §5; notebook RAM-F10s.
