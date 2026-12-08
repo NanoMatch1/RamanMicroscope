@@ -13,6 +13,15 @@
   on simulated data; a comparison on earlier sessions' real frames showing their results do not
   move (or by how much, and why that is right); and an entry in `DECISIONS.md`, citing the
   finding behind it. Read `DECISIONS.md` before touching code it covers.
+- **Every bench session is a bench session.** Calibrations, tests and diagnostics alike are taken
+  between `session start <what>` and `session end` (DECISIONS §9), so their data, logs and
+  reports land in one raman-notebook folder. New code must fit that format: a command or tool
+  that saves data or a report writes into the open session (`Interface.bench_session`:
+  `raw_directory` for data, `output_directory` for reports) and falls back to `data/` only when
+  none is open; frames are saved through `AcquisitionControl.save_spectrum` so they carry their
+  identity; an offline analysis takes `--session <name>` (and `--runs`) as `filter_calibration`
+  does (`bench_session/folders.py`), and copies the master calibration it used into its report.
+  Test it through a session in the headless suite.
 - **Branches.** Follow `docs/git_workflow.md`. Work on your own branch and reach shared branches
   by pull request; never commit to a branch someone else is working on (branch off it and open a
   PR into it). Pull before branching and before pushing.
