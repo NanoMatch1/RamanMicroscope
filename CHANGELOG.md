@@ -12,6 +12,17 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Wavelength axis calibration in bench sessions (2026-12-09)
+
+- With a bench session open, `speccal` saves its line walks to the session's `data/line_walks/`
+  (committed with the session) and `speccalfit`, `speccalapply`, `speccalzero` and
+  `speccalexport` their reports to `output/wavelength_axis_fit/`; a fit's report has a copy of
+  the master it started from beside it (`<report name>_master_used.json`). Without a session,
+  `data/calibration_line_walks/` and `data/calibration_fit_reports/` as before (DECISIONS §9).
+- `python -m wavelength_calibration fit --session <name>` fits the session's walks
+  (`--runs <time> ...` picks some) and reports into the session.
+- `session end` lists the session's line walks in the README skeleton.
+
 ## Bench sessions and frame identity (2026-12-09)
 
 - `session start <what>` / `session end` in the application: a bench session folder in

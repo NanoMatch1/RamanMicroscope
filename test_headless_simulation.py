@@ -504,7 +504,6 @@ def test_wavelength_axis_line_walk_recovers_simulated_truth():
     microscope = get_interface().microscope
     original_master_path = microscope.master_calibration_path
     original_backup_directory = microscope.calibration_backup_directory
-    original_report_directory = microscope.calibration_fit_report_directory
     original_model_dict = microscope.calibration_service.wavelength_axis_model.to_dict()
 
     with tempfile.TemporaryDirectory() as temporary_directory:
@@ -513,7 +512,6 @@ def test_wavelength_axis_line_walk_recovers_simulated_truth():
         microscope.master_calibration_path = temporary_master_path
         microscope.calibration_backup_directory = os.path.join(temporary_directory, 'backup')
         microscope.calibration_fit_report_directory = os.path.join(temporary_directory, 'reports')
-        original_line_walk_directory = microscope.line_walk_directory
         microscope.line_walk_directory = os.path.join(temporary_directory, 'walks')
         try:
             run_command('speccalreset')
@@ -549,8 +547,8 @@ def test_wavelength_axis_line_walk_recovers_simulated_truth():
         finally:
             microscope.master_calibration_path = original_master_path
             microscope.calibration_backup_directory = original_backup_directory
-            microscope.calibration_fit_report_directory = original_report_directory
-            microscope.line_walk_directory = original_line_walk_directory
+            microscope.calibration_fit_report_directory = None  # back to session, else data/
+            microscope.line_walk_directory = None
             microscope.calibration_service._load_wavelength_axis_model(original_model_dict)
             microscope.generate_wavelength_axis()
             run_command('speccalreset')
@@ -574,8 +572,7 @@ def test_spectrometer_wavelength_lands_on_target_pixel():
 def temporary_calibration_files(microscope):
     """Master file, backups, reports and walks in a temporary directory; model in use restored."""
     import tempfile
-    redirected = ('master_calibration_path', 'calibration_backup_directory',
-                  'calibration_fit_report_directory', 'line_walk_directory')
+    redirected = ('master_calibration_path', 'calibration_backup_directory')
     saved = {name: getattr(microscope, name) for name in redirected}
     original_model_dict = microscope.calibration_service.wavelength_axis_model.to_dict()
     with tempfile.TemporaryDirectory() as temporary_directory:
@@ -590,6 +587,8 @@ def temporary_calibration_files(microscope):
         finally:
             for name, value in saved.items():
                 setattr(microscope, name, value)
+            microscope.calibration_fit_report_directory = None  # back to session, else data/
+            microscope.line_walk_directory = None
             microscope.calibration_service._load_wavelength_axis_model(original_model_dict)
             microscope.generate_wavelength_axis()
             run_command('speccalreset')
@@ -882,8 +881,6 @@ def test_speccalexport_writes_observed_vs_expected_csv():
     import csv
     import tempfile
     microscope = get_interface().microscope
-    original_directory = microscope.calibration_fit_report_directory
-    original_line_walk_directory = microscope.line_walk_directory
     with tempfile.TemporaryDirectory() as temporary_directory, \
             simulated_lamp_offset_from_master_in_use(microscope):
         microscope.calibration_fit_report_directory = temporary_directory
@@ -895,8 +892,8 @@ def test_speccalexport_writes_observed_vs_expected_csv():
             with open(export_path, newline='') as file:
                 rows = list(csv.DictReader(file))
         finally:
-            microscope.calibration_fit_report_directory = original_directory
-            microscope.line_walk_directory = original_line_walk_directory
+            microscope.calibration_fit_report_directory = None  # back to session, else data/
+            microscope.line_walk_directory = None
             run_command('speccalreset')
     assert len(rows) >= 20
     assert {'line_name', 'expected_nm', 'observed_nm', 'error_nm'} <= set(rows[0])
@@ -1521,6 +1518,45 @@ def test_stage1_edge_calibration_through_a_bench_session_and_fit_session():
     assert verdicts['frames match their run logs'] == 'PASS'
     assert 'FAIL' not in verdicts.values(), verdicts
 
+
+
+def test_wavelength_axis_calibration_through_a_bench_session_and_fit_session():
+    """speccal and speccalfit in a session: the walk lands in the session's data/line_walks/
+    (committed, not raw), the report and a copy of the master it started from in
+    output/wavelength_axis_fit/. 'python -m wavelength_calibration fit --session' then finds
+    the walk by itself, and --runs refuses a walk the session does not have."""
+    from wavelength_calibration.__main__ import main as wavelength_calibration_main
+    microscope = get_interface().microscope
+    with temporary_calibration_files(microscope), _temporary_notebook() as notebook:
+        microscope.line_walk_directory = None          # the session's folders, not the temp ones
+        microscope.calibration_fit_report_directory = None
+        typed('session start headless axis')
+        folder = get_interface().bench_session
+        line_walk_path = typed('speccal arhg samples=4')
+        assert os.path.dirname(line_walk_path) == folder.line_walk_directory
+        typed('speccalfit noplots')
+        typed('session end')
+        assert microscope.line_walk_directory.startswith(get_interface().dataDir), \
+            'after session end walks are saved to data/ again'
+        report_directory = folder.report_directory('wavelength_axis_fit')
+        [report_in_application] = [name for name in os.listdir(report_directory)
+                                   if name.endswith('.txt')]
+        stem = os.path.splitext(report_in_application)[0]
+        assert os.path.isfile(os.path.join(report_directory, stem + '_master_used.json'))
+
+        session_arguments = ['fit', '--session', folder.name, '--notebook', notebook,
+                             '--master', microscope.master_calibration_path, '--no-plots']
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            assert wavelength_calibration_main(session_arguments) == 0
+        assert os.path.basename(line_walk_path) in printed.getvalue()
+        reports = sorted(name for name in os.listdir(report_directory) if name.endswith('.txt'))
+        masters = [name for name in os.listdir(report_directory)
+                   if name.endswith('_master_used.json')]
+        assert len(reports) == 2 and len(masters) == 2, os.listdir(report_directory)
+
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            assert wavelength_calibration_main(session_arguments + ['--runs', '000000']) == 1
+        assert 'no line walk of the session matches' in printed.getvalue()
 
 # ----------------------------------------------------------------------------
 # Standalone runner

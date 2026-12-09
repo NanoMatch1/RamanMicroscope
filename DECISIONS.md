@@ -273,3 +273,16 @@ the log and the result is enough, and a bench run should not be blocked by a ver
 `interface_run_me.py` (`session`, `run_typed_command`, `runfile`),
 `acquisitioncontrol/acqcontrol.py` (`frame_identity_provider`), `filter_calibration/session.py`,
 `calibration_checks.py` (`check_frame_identities`), `__main__.py` (`--session`, `--runs`).
+
+**The wavelength axis (2026-12-09):** `speccal` saves its walks into the open session's
+`data/line_walks/`, and `speccalfit`, `speccalapply`, `speccalzero` and `speccalexport` their
+reports into `output/wavelength_axis_fit/`, a fit's report beside a copy of the master it started
+from (`<report name>_master_used.json`); `python -m wavelength_calibration fit --session <name>
+[--runs ...]` fits the session's walks offline. Without a session they write to `data/` as before.
+The walks are committed, not put in the git-ignored `data/raw/`: a walk is one JSON of about
+0.5 MB holding every spectrum its fit reads, so the axis fit re-runs from the notebook without
+waiting for the raw data to arrive (rejected: `data/raw/line_walks/`, which keeps the evidence
+off the notebook until the raw data is synced). The master copy is per report, not one
+`master_calibration_used.json` per folder as in `filter_calibration`, because axis reports share
+one folder and an apply changes the master between two of them. (`Microscope.line_walk_directory`,
+`calibration_fit_report_directory`; `wavelength_calibration/__main__.py`.)

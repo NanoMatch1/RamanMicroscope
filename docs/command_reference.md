@@ -2,7 +2,7 @@
 
 _Generated from the command docstrings by `tools/build_command_reference.py`; do not edit by hand. Change the docstring and re-run the script._
 
-_Built from git aa0d130 on feature/bench-sessions, with uncommitted changes._
+_Built from git e9f3d50 on feature/bench-sessions, with uncommitted changes._
 
 Type a command and its arguments at the prompt, separated by spaces, e.g. `st 800`. `help` prints the same text; `exit` closes the camera and quits.
 
@@ -519,7 +519,7 @@ Reads the light-dependent resistor value from the microscope. Used to detect las
 
 ```text
 Walk known lines across the CCD with the TRIAX; save every spectrum.
-Saved to data/calibration_line_walks/.
+Saved to the open bench session's data/line_walks/ (else data/calibration_line_walks/).
 speccal / speccal arhg        Ar-Hg lamp lighting the TRIAX entrance slit (lines 696-935 nm)
 speccal external 785.12 0.2   one line measured on another instrument (the Tiger on the
                               spare spectrometer): its wavelength and uncertainty in nm
@@ -553,8 +553,10 @@ speccalfit triaxsigma=25       add a 1-sigma TRIAX error (steps) to every point;
                                no longer tests the fit
 speccalfit curvature triaxorder=3 noplots   skip the plot (for headless runs)
 The walks are re-identified from their spectra. The report, with every gate's verdict and
-advice, is saved to data/calibration_fit_reports/, with a plot of the fit and its
-residuals beside it (a PNG of the same name) unless noplots is given.
+advice, is saved to the open bench session's output/wavelength_axis_fit/ (else
+data/calibration_fit_reports/), with a plot of the fit and its residuals beside it (a PNG
+of the same name) unless noplots is given, and in a session a copy of the master
+calibration the fit started from (<report name>_master_used.json).
 ```
 
 ### `speccalexport`
@@ -564,7 +566,7 @@ Export observed vs expected wavelength of the line walks to a CSV (e.g. after a 
 speccalexport            this session's walks (or the newest saved walk if none this session)
 speccalexport <files>    the given line walk JSON files
 Observed = wavelength the calibration in use gives the fitted line pixel at its TRIAX position; expected = lamp
-line wavelength. Saved to data/calibration_fit_reports/ as spectral_calibration_scatter_<time>.csv.
+line wavelength. Saved as spectral_calibration_scatter_<time>.csv where speccalfit saves its reports.
 ```
 
 ### `speccalapply`
@@ -572,7 +574,8 @@ line wavelength. Saved to data/calibration_fit_reports/ as spectral_calibration_
 ```text
 Fit this session's walks and, if no gate check fails, write the master calibration.
 Takes the same options as speccalfit (including noplots). The master file is backed up
-first; the report and plot are saved to data/calibration_fit_reports/ either way.
+first; the report and plot are saved either way, where speccalfit saves them (in a bench
+session, with a copy of the master as it was before the apply).
 ```
 
 ### `speccalreset`

@@ -361,8 +361,9 @@ would capture it.
    sensor, finds the slit image and records where it is (rows, width,
    tilt); if the camera ROI misses it, an automatic ROI is set. Then the
    TRIAX slides the chip over the lines from ~696 to ~935 nm, about 26
-   positions. Each walk is saved to
-   `data/calibration_line_walks/linewalk_<date>_<time>_arhg.json` with every
+   positions. Each walk is saved to `linewalk_<date>_<time>_arhg.json` in the
+   open bench session's `data/line_walks/` (without one, in
+   `data/calibration_line_walks/`) with every
    spectrum and the conditions it was taken in (software version, simulate
    mode, exposure, frames averaged, sensor temperature per frame, TRIAX
    position before the walk), and added to this session's list. The log
@@ -383,8 +384,10 @@ would capture it.
    `wavelength_axis` group, and reloads it straight away. If a gate fails it
    refuses, and the report says why.
 
-Every `speccalfit` and `speccalapply` saves its report to
-`data/calibration_fit_reports/wavelength_axis_fit_<date>_<time>.txt`: the
+Every `speccalfit` and `speccalapply` saves its report as
+`wavelength_axis_fit_<date>_<time>.txt` in the open bench session's
+`output/wavelength_axis_fit/`, beside a copy of the master it started from
+(`..._master_used.json`); without a session, in `data/calibration_fit_reports/`. The report holds the
 status (`NOT APPLIED`, `NOT APPLIED: a gate check failed`, or `APPLIED`
 with the master file and its backup), every gate with its evidence and
 advice, the fitted terms, each walk's frame-by-frame identification, every
@@ -425,8 +428,8 @@ more than 10 steps is measured again at the corrected positions. If the
 frames disagree on the shift, more than the zero has changed (optics,
 grating) and the report says to run the full calibration. `speccalzero
 check` measures and reports without changing anything, which makes a quick
-daily check. Its reports are saved as
-`data/calibration_fit_reports/triax_zero_<date>_<time>.txt`.
+daily check. Its reports are saved as `triax_zero_<date>_<time>.txt` where
+the fit reports go.
 
 **With the Tiger and the spare spectrometer:**
 
@@ -441,9 +444,11 @@ daily check. Its reports are saved as
 
 Walks from one session are fitted together, so lamp and Tiger walks can be
 combined. `speccalreset` starts a new list. Saved walks can also be
-fitted later, outside the application:
+fitted later, outside the application, from a bench session (all its walks, or
+`--runs <time> ...`) or from files:
 
 ```
+python -m wavelength_calibration fit --session <name> --curvature --triax-order 3
 python -m wavelength_calibration fit data/calibration_line_walks/linewalk_*.json
 python -m wavelength_calibration fit <files> --curvature --triax-order 3
 python -m wavelength_calibration fit <files> --curvature --triax-order 3 --apply

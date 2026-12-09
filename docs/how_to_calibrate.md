@@ -35,7 +35,8 @@ will follow it too:
    run log goes into the session's `data/raw/` with its frames in the folder of the same name
    beside it; without one, into `data/runfile_logs/`. Each frame also records which run it
    belongs to and the motor counts the log holds before it, and the analysis checks that the
-   two agree. Line walks go in `data/calibration_line_walks/`.
+   two agree. Line walks go in the session's `data/line_walks/` (without a session, in
+   `data/calibration_line_walks/`).
 2. **Fit offline, from the saved files.** The fit command reads only those files, so anyone can
    re-run it, on any computer, and get the same answer.
 3. **Gates.** Every fit runs a list of checks and prints PASS, WARN (usable, but look) or FAIL.
@@ -130,12 +131,15 @@ worth extending the walk to cover it for now. The axes fitted in December 2026 a
 rather than the order 3 recommended here; whether that is on purpose is an open question in
 the logs.
 
-Reports and their plots go to `data/calibration_fit_reports/`. To fit saved walks outside the
-application:
+Reports and their plots go to the session's `output/wavelength_axis_fit/`, each with a copy of
+the master calibration the fit started from (`<report name>_master_used.json`); without a
+session, to `data/calibration_fit_reports/`. To fit a session's walks outside the application
+(`--runs <time> ...` picks some of them):
 
 ```
+python -m wavelength_calibration fit --session <name> --curvature --triax-order 3
+python -m wavelength_calibration fit --session <name> --curvature --triax-order 3 --apply
 python -m wavelength_calibration fit data/calibration_line_walks/linewalk_*.json --curvature --triax-order 3
-python -m wavelength_calibration fit <the same files> --curvature --triax-order 3 --apply
 ```
 
 **1a. Re-zero.** `speccalzero check` measures how far the TRIAX zero has moved (about a minute)
