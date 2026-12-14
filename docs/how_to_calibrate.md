@@ -21,7 +21,7 @@ affects, then everything below it.
 | 2 | Live laser wavelength | nothing stored: read off the axis at each `sl` | automatic (`livecal` toggles it) | ready |
 | 3 | Stage 1 edge: g1 (g2 follows) | `manual_g1`, `manual_g2` | after realigning stage 1, or when 1 moved the axis | in use: four bench sessions, 2026-11-18 to 2026-12-04 (RAM-F10s) |
 | 3a | Daily g1 offset check | the g1 offset and g1's home | every morning, lamp on | planned (below) |
-| 4 | g2 pointing | `manual_g2` offset | after realigning between the stages | by hand, from the band row against a target row (irises or a stage 2 session); gate to follow (#37) |
+| 4 | g2 pointing | `manual_g2` (pairing with g1, and offset) | after realigning between the stages | aperture scan (`fit-g2`); applies one offset only, so not when the offsets change with wavelength (RAM-F11s) |
 | 5 | Stage 2: g3/g4 | `manual_g3`, `manual_g4` | after realigning stage 2 | run files, fit and g4 slit scan ready; first bench session to come (#29) |
 | 6 | Polarisation response | not yet defined | before choosing the periscope geometry | to follow |
 
@@ -283,41 +283,36 @@ design:
 
 ## 4. g2 pointing
 
-**What it does.** It sets where g2 points the beam leaving stage 1: one offset in `manual_g2`.
-How g2 follows g1 across wavelength is already right to under a step (RAM-F5).
+**What it does.** It sets g2 so the beam leaving stage 1 is on stage 2's entrance axis at every
+wavelength. That takes two things in `manual_g2`: how g2 pairs with g1 across wavelength, and
+where it points at any one wavelength. Both come from the aperture scan below.
 
-**The band row reads g2's pointing.** The periscope between the stages turns stage 1's
-dispersion plane vertical, so a g2 pointing error moves the band along the TRIAX slit: about 3-5
-PIXIS rows per g2 step. Every stage 1 edge session measures the band's row (per frame, and its
-change per g1 step, in the report). On 2026-11-18 it changed by about 0.05 rows per g1 step:
-g2 follows g1 across wavelength (RAM-F5).
+**Not from the band row.** A g2 step barely moves the band's row on the CCD (RAM-F11s), so the
+row cannot read g2's pointing, and an unchanged row across an edge walk does not mean g2 is
+right. The row is still reported, as a check on the frames, but g2 is not set from it.
 
-**But only against a target row.** The row says how far g2 is from *a* row, not which row is
-right: stepping g2 towards the band's usual row only holds g2 where it was last set. The right
-row, the **target row**, is where the band falls when the light leaving stage 1 is on stage 2's
-entrance axis. It is measured once, with any source aligned to stage 2's entrance through the
-two irises in the straight section before it (section 5, "Alignment of the lamp"), and again
-whenever anything between stage 2's entrance and the CCD changes (the relay mirrors, the
-periscope, the TRIAX or the camera). Two ways to measure it:
-- **The g2 aperture scan.** g2 alone is scanned across the closed-down irises (or a pinhole on
-  the same axis), with the lamp at the sample: `stage1_g2_pinhole_stage2.txt`, then
-  `python -m filter_calibration fit-g2 --session <name>` (stage 1 edge guide, section 4 step 4). It reports g2's
-  offset, the rows per g2 step and the target row (the band's row with g2 centred).
-- **Any stage 2 session.** For stage 2's calibration the lamp sits before stage 2, aligned
-  through the same irises, so its band row is the target row directly, with no g2 scan. Every
-  stage 2 session therefore measures it for free: take the band row from the report's frame
-  table (section 5) as the new target row.
+**Method: the g2 aperture scan.** g2 alone is stepped across an aperture on stage 2's entrance
+axis while the lamp shines through stage 1; the light reaching the CCD rises and falls as the
+beam crosses the aperture, and the middle of that window is where g2 centres the beam.
+- **The aperture:** the two irises in the straight section before stage 2, closed down (set as
+  in section 5, "Alignment of the lamp"), or a ~1 mm pinhole on the same axis. Any aperture on
+  stage 2's entrance axis will do.
+- **Set-up and run:** as in the stage 1 edge guide, section 4 step 4 (lamp at the sample, stage
+  2's intermediate slit out, full chip read out), then `stage1_g2_pinhole_stage2.txt` and
+  `python -m filter_calibration fit-g2 --session <name>`.
+- **Centres:** spread over the working range. Three centres show whether the offset changes
+  with wavelength; four or more tell a straight pairing from a curved one (`plan --g2-centres`).
 
-With a target row and the rows per g2 step known, the band row of any edge session gives g2's
-offset: (band row - target row) / rows per g2 step. A gate that does this in every edge session
-is issue #37; until then g2 is set by stepping towards the target row with the full chip read
-out (stage 1 edge guide, section 2, "Alignment mode").
+**Reading the result.** `fit-g2` reports, for each centre, the g2 offset from the calibration in
+use. If the offsets agree between centres (its gate "offsets agree between centres" passes),
+the pairing is right and one offset is all g2 needs: `fit-g2 --apply` adds it. If they change
+with wavelength, the pairing is wrong (RAM-F11s), and a constant offset only moves the error
+from the middle to the ends: do not apply it. A `fit-g2` that proposes a new pairing from the
+scan is being built.
 
-**Set g2 with the irises first, then hold it with the row.** A row is one number, and the beam
-can reach the right row with a position error cancelled by an angle error (for example after a
-relay mirror moves). The two irises check position and angle together; g2 changes only the
-angle. So the first time, and after realigning, set g2 on the irises (or the aperture scan);
-from then on the row holds it.
+**When to redo it.** After realigning stage 1 or the relay between the stages, and to check g2
+after a g1 calibration is applied: `fit --apply` carries g2 along with g1 at the pairing in use,
+so a wrong pairing stays wrong.
 
 ## 5. Stage 2: g3/g4 (in progress, issue #29)
 
@@ -362,12 +357,9 @@ slit, so the slit is set, with stage 2 aligned on the beam, before any stage 2 w
   best g4 changes with wavelength within one frame (residual dispersion between g3 and g4). It
   is a measurement: nothing is applied.
 - **No band-row analysis.** Stage 2 sends its light into the TRIAX in-plane, with no periscope,
-  so a g4 pointing error is not expected to move the band along the slit, as a g2 error does
-  in stage 1. The analysis reads the stage from the frames' names and skips the row analysis for
-  stage 2.
-- **The target row for g2.** The lamp enters on stage 2's entrance axis, so the band row in a
-  stage 2 session's frame table is the target row for g2's pointing (section 4). Record it with
-  the session.
+  so a g4 pointing error is not expected to move the band along the slit. (In stage 1 a g2 error
+  barely moves it either, RAM-F11s.) The analysis reads the stage from the frames' names and
+  skips the row analysis for stage 2.
 - **Gates.** Stage 2's edge width and drive scatter have not been measured, so its fit residual
   gate reports the number without a pass limit (it still fails above 0.30 nm) until the first
   sessions set one. Its other limits are stage 1's, apart from the slope range (1-4 nm per g3
@@ -407,5 +399,4 @@ residual dispersion into the TRIAX) or is fit error. The g4 slit scan will measu
 ## 6. Polarisation response (to follow)
 
 The response of the instrument to each polarisation. It is needed before choosing the periscope
-geometry. Reading g2's pointing from the band row (4, issues #37, #38) needs the current
-frame-flipping periscope; the pinhole scan in 4 works in any geometry.
+geometry. The g2 aperture scan in 4 works in any periscope geometry.

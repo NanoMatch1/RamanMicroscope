@@ -536,10 +536,11 @@ The full list, with the commands, is in [how to calibrate](how_to_calibrate.md).
 - g1 (stage 1) is calibrated against stage 1's cutoff edge, and g2 follows it
   at the pairing ratio of the calibration in use: `python -m filter_calibration`,
   explained in the [stage 1 edge guide](stage1_edge_measurement.md).
-- g2's pointing is set against a target row on the CCD, measured once with a
-  source aligned to stage 2's entrance (`fit-g2`, or any stage 2 session); g3
-  is calibrated against stage 2's edge in the same way as g1, and g4's pointing
-  is measured with the TRIAX slit as the aperture (`fit-g4`)
+- g2's pointing, and so its pairing with g1, is measured by scanning g2
+  across an aperture on stage 2's entrance axis (`fit-g2`; the band's CCD row
+  cannot read it, RAM-F11s); g3 is calibrated against stage 2's edge in the
+  same way as g1, and g4's pointing is measured with the TRIAX slit as the
+  aperture (`fit-g4`)
   ([how to calibrate](how_to_calibrate.md), sections 4 and 5).
 - g1/g2 are 1200 g/mm, g3/g4 are 300 g/mm. (g1/g2 used to be called g3/g4
   when the instrument had only one double monochromator section.)

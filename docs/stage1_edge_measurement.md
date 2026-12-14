@@ -73,11 +73,9 @@ slightly different direction from the Raman light that takes that path. At the e
 alignment, g2 is therefore brought back a few steps. This is usually done while watching
 almost no signal, so a strong scatterer such as sulfur or WSe2 helps.
 
-The CCD shows which way to step g2. The periscope between the stages turns stage 1's
-dispersion plane vertical, so a pointing error out of stage 1 moves the band along the slit:
-one g2 step turns the beam about 0.6 mrad, which is about 3-5 PIXIS rows with the 75-100 mm
-lens into the TRIAX. A few steps of error move the band by tens of rows, so read out the full
-chip height while correcting g2, and step towards the band's usual row.
+The band's row on the CCD does not show which way to step g2: a g2 step barely moves it
+(RAM-F11s). g2's pointing is set on an aperture on stage 2's entrance axis instead: by hand with
+the laser (step 4 below, part 2), and measured with the lamp by the aperture scan (step 4).
 
 ![Alignment mode: g1 turned so the laser is reflected back past the mirror edge, along the Stokes path towards stage 2](figures/stage_1_alignment.png)
 
@@ -304,19 +302,14 @@ the step 1 edge calibration tests the retracing argument in section 2.
 
 ### Step 4: g2 through a pinhole (after the g1 calibration is applied)
 
-g1 sets where the edge is; g2 sets where the beam leaving stage 1 points. With the current
-periscope, a g2 error moves the band along the slit, and the 2026-11-18 walk showed the pairing
-already holds g2's pointing to under a step across 720-920 nm (RAM-F5). What is left is one
-offset: where g2 points. A ~1 mm pinhole on stage 2's entrance axis is the reference, and the
-CCD is the detector. The order of the steps matters.
-
-The scan also gives the **target row**: the band's row on the CCD with g2 centred on stage 2's
-entrance axis. With it, the band row of any later edge session reads g2's offset without a
-scan (how to calibrate, section 4), so the scan is needed once, and again only when something
-between stage 2's entrance and the CCD changes. Any aperture on stage 2's entrance axis will do
-in place of the pinhole: the two irises in the straight section before stage 2, set for stage
-2's calibration (how to calibrate, section 5), closed down. A stage 2 session gives the target
-row too, with no g2 scan: its lamp enters through the same irises.
+g1 sets where the edge is; g2 sets where the beam leaving stage 1 points. The scan measures
+both things g2 needs: where it points at each centre, and so how it pairs with g1 across
+wavelength (how to calibrate, section 4). It is the only measurement of g2's pointing: the
+band's row on the CCD barely moves with g2 (RAM-F11s). A ~1 mm pinhole on stage 2's entrance
+axis is the reference, and the light reaching the CCD is the detector. Any aperture on that axis
+will do in place of the pinhole: the two irises in the straight section before stage 2, set for
+stage 2's calibration (how to calibrate, section 5), closed down. The order of the steps
+matters.
 
 1. **Apply the g1 calibration first** (section 5, `fit --apply`). The g2 scan is measured
    against the g1 calibration in use, and the analysis fails a scan taken with another.
@@ -398,10 +391,11 @@ It writes `data/filter_calibration_reports/stage1_g2_<time>/` with `report.txt`,
 and `g2_pinhole.png`: the light through the pinhole against g2 with the fitted window, the
 centre per block of wavelengths, the band's row against g2, and the offset at each centre. The
 report gives, for each scan, the g2 offset from the calibration in use, how well g1 and g2 are
-matched across the chip, the band rows per g2 step and the band's target row (the row when g2
-is centred), which later sessions can check against (issue #37). `--apply` adds the offset (the
-weighted mean over the stage 2 scans) to `manual_g2`, backs up the master file first, and
-records it in the same history file.
+matched across the chip, and the band rows per g2 step (about zero: RAM-F11s). `--apply` adds
+the offset (the weighted mean over the stage 2 scans) to `manual_g2`, backs up the master file
+first, and records it in the same history file. Apply only if the offsets agree between
+centres: if they change with wavelength, the pairing is wrong and one offset does not fix it
+(how to calibrate, section 4).
 
 Not yet automated: the per-row edge fit (the slant across the rows gives the edge shift per
 mrad), the edge width corrected for the Ar line width, and the width against the lens's
