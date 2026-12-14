@@ -391,11 +391,11 @@ It writes `data/filter_calibration_reports/stage1_g2_<time>/` with `report.txt`,
 and `g2_pinhole.png`: the light through the pinhole against g2 with the fitted window, the
 centre per block of wavelengths, the band's row against g2, and the offset at each centre. The
 report gives, for each scan, the g2 offset from the calibration in use, how well g1 and g2 are
-matched across the chip, and the band rows per g2 step (about zero: RAM-F11s). `--apply` adds
-the offset (the weighted mean over the stage 2 scans) to `manual_g2`, backs up the master file
-first, and records it in the same history file. Apply only if the offsets agree between
-centres: if they change with wavelength, the pairing is wrong and one offset does not fix it
-(how to calibrate, section 4).
+matched across the chip, and the band rows per g2 step (about zero: RAM-F11s). Across the stage
+2 scans it fits g2's pairing with g1 as a straight line in counts and proposes it, beside one
+constant offset (how to calibrate, section 4; DECISIONS §10). `--apply` writes the line to
+`manual_g2` (`--offset-only`: the offset), backs up the master file first, and records it in the
+same history file. Scan three or more centres: a line through two is not checked.
 
 Not yet automated: the per-row edge fit (the slant across the rows gives the edge shift per
 mrad), the edge width corrected for the Ar line width, and the width against the lens's

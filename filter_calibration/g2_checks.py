@@ -1,11 +1,11 @@
 """
-Gates for the g2 pinhole calibration: is the measured g2 offset good enough to apply, and if
-not, what is most likely wrong?
+Gates for the g2 pinhole calibration: are the proposed g2 entries (the pairing line, or the
+constant offset with --offset-only) good enough to apply, and if not, what is most likely wrong?
 
 Same pattern as the edge checks (calibration_checks.py): every check is a function registered
 with @g2_pointing_check, the registry is the only list, and the report and `fit-g2 --apply`
-(which refuses on any FAIL) run whatever is registered. Limits live in G2CheckLimits. There is
-no bench session yet, so the limits are first estimates; comments say what each is based on.
+(which refuses on any FAIL) run whatever is registered. Limits live in G2CheckLimits; comments
+say what each is based on.
 
 Pure: reads a G2SessionAnalysis.
 """
@@ -16,7 +16,7 @@ from wavelength_calibration.calibration_checks import FAIL, PASS, WARN, CheckRes
 
 from .calibration_checks import (check_frame_identities, check_frames_on_disk,
                                  run_registered_checks)
-from .g2_analysis import CROSS_CHECK_PINHOLE, REFERENCE_PINHOLE
+from .g2_analysis import CROSS_CHECK_PINHOLE, PAIRING, REFERENCE_PINHOLE
 
 G2_CHECK_REGISTRY = []
 CHIP_WIDTH_NM = 79.0        # 1024 columns at 0.0774 nm
@@ -29,7 +29,10 @@ class G2CheckLimits:
     window_residual_warn: float = 0.08              # of the window's height: an uneven profile
     g1_mismatch_fail_steps: float = 0.5             # g1 not where sg puts it now
     band_margin_rows: float = 15.0                  # band kept this far inside the frame
-    offset_spread_warn_steps: float = 1.0           # the band row held g2 to < 1 step (RAM-F5)
+    offset_spread_warn_steps: float = 1.0           # offsets differing by more: the pairing in
+                                                    # use is wrong (RAM-F11s)
+    pairing_residual_warn_steps: float = 1.0        # the line misses a centre by more; the
+    pairing_residual_fail_steps: float = 2.0        # stage 1 scans sat within 0.7 (RAM-F11s)
     cross_check_warn_steps: float = 0.5
     mismatch_warn_steps_across_chip: float = 1.0
     slit_warn_um: float = 200.0                     # as for the edge walk
@@ -186,27 +189,67 @@ def check_band_on_sensor(session_analysis, limits):
 
 @g2_pointing_check('offsets agree between centres')
 def check_offsets_agree(session_analysis, limits):
-    proposed = session_analysis.proposed
-    if proposed is None:
+    """Do the offsets from the calibration in use agree between centres? If not, the pairing in
+    use is wrong: a constant offset cannot fix it, and the pairing proposal replaces it (its own
+    gate, 'pairing line fit', judges the line). It warns either way, so a wrong pairing in use is
+    always seen."""
+    offset_proposal = session_analysis.proposed_offset
+    if offset_proposal is None:
         return CheckResult('offsets agree between centres', FAIL, 'no g2 offset could be '
                                                                   'measured')
-    scans = [scan for scan in session_analysis.scans_at(proposed.pinhole)
+    scans = [scan for scan in session_analysis.scans_at(offset_proposal.pinhole)
              if scan.offset_steps is not None]
     text = ', '.join(f'{scan.centre_nm}: {scan.offset_steps:+.2f}' for scan in scans)
-    summary = (f'offsets {text} steps; spread {proposed.spread_steps:.2f} (warn > '
+    summary = (f'offsets {text} steps; spread {offset_proposal.spread_steps:.2f} (warn > '
                f'{limits.offset_spread_warn_steps})')
     if len(scans) < 2:
         return CheckResult('offsets agree between centres', WARN, summary,
                            ['one centre only: the offset cannot be checked across wavelength'],
                            what_to_try=['scan at three centres (the default)'])
-    if proposed.spread_steps <= limits.offset_spread_warn_steps:
+    if offset_proposal.spread_steps <= limits.offset_spread_warn_steps:
         return CheckResult('offsets agree between centres', PASS, summary)
+    if session_analysis.proposed is session_analysis.proposed_pairing:
+        return CheckResult(
+            'offsets agree between centres', WARN, summary,
+            likely_causes=['the g1:g2 pairing in use is wrong (RAM-F11s): the proposed line '
+                           'replaces it', 'a scan whose profile is clipped (window fit)'],
+            what_to_try=['check the pairing line fit gate before applying'])
     return CheckResult(
         'offsets agree between centres', WARN, summary,
         likely_causes=['the g1:g2 pairing changes with wavelength, so one constant is not '
-                       'enough', 'a scan whose profile is clipped (window fit)'],
-        what_to_try=['compare with the band row across the edge walk',
-                     'apply only if the spread is understood'])
+                       'enough (RAM-F11s)', 'a scan whose profile is clipped (window fit)'],
+        what_to_try=['propose the pairing instead (fit-g2 without --offset-only)',
+                     'do not apply the constant offset: it moves the error to the ends'])
+
+
+@g2_pointing_check('pairing line fit')
+def check_pairing_line(session_analysis, limits):
+    """How well a straight line in g1's count fits the aligned g2 counts. Only when the pairing
+    is the proposal asked for (not with --offset-only)."""
+    if session_analysis.settings.proposal != PAIRING:
+        return None
+    pairing = session_analysis.proposed_pairing
+    if pairing is None:
+        return CheckResult('pairing line fit', WARN, session_analysis.pairing_not_proposed,
+                           likely_causes=['too few centres scanned, or a scan without a fitted '
+                                          'centre'],
+                           what_to_try=['scan at three or more centres across the range'])
+    residuals = ', '.join(f'{centre}: {residual:+.2f}' for centre, residual in
+                          zip(pairing.centres_nm, pairing.residuals_steps))
+    summary = (f'g2 = {pairing.slope:.4f} g1 {pairing.intercept:+.2f} (in use about '
+               f'{pairing.slope_in_use:.4f}); residuals {residuals} steps (warn > '
+               f'{limits.pairing_residual_warn_steps}, fail > '
+               f'{limits.pairing_residual_fail_steps})')
+    worst = pairing.largest_residual_steps
+    if worst <= limits.pairing_residual_warn_steps:
+        return CheckResult('pairing line fit', PASS, summary)
+    return CheckResult(
+        'pairing line fit', WARN if worst <= limits.pairing_residual_fail_steps else FAIL, summary,
+        likely_causes=['a scan whose window fit is off (window fit gate)',
+                       'the relay or g2 moved between scans',
+                       'the pairing is not a straight line over this range'],
+        what_to_try=['look at that centre in g2_pinhole.png',
+                     'scan more centres to tell a curve from a bad scan'])
 
 
 @g2_pointing_check('g1 and g2 matched across the chip')
@@ -269,12 +312,21 @@ def check_g2_slit_width(session_analysis, limits):
 
 @g2_pointing_check('size of the correction')
 def check_offset_size(session_analysis, limits):
+    """How far the proposal moves g2 at the centres (the largest, for the pairing)."""
     proposed = session_analysis.proposed
     if proposed is None:
         return None
-    summary = (f'g2 offset {proposed.offset_steps:+.2f} +/- {proposed.offset_uncertainty:.2f} '
-               f'steps (warn beyond +/-{limits.offset_warn_steps})')
-    if abs(proposed.offset_steps) <= limits.offset_warn_steps:
+    changes = proposed.changes_at_centres_steps
+    largest = max(changes, key=abs)
+    if proposed is session_analysis.proposed_offset:
+        summary = (f'g2 offset {proposed.offset_steps:+.2f} +/- '
+                   f'{proposed.offset_uncertainty:.2f} steps (warn beyond '
+                   f'+/-{limits.offset_warn_steps})')
+    else:
+        summary = ('the pairing moves g2 by ' + ', '.join(
+            f'{centre}: {change:+.2f}' for centre, change in zip(proposed.centres_nm, changes))
+            + f' steps (warn beyond +/-{limits.offset_warn_steps})')
+    if abs(largest) <= limits.offset_warn_steps:
         return CheckResult('size of the correction', PASS, summary)
     return CheckResult(
         'size of the correction', WARN, summary,

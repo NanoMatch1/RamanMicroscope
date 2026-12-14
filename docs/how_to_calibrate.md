@@ -21,7 +21,7 @@ affects, then everything below it.
 | 2 | Live laser wavelength | nothing stored: read off the axis at each `sl` | automatic (`livecal` toggles it) | ready |
 | 3 | Stage 1 edge: g1 (g2 follows) | `manual_g1`, `manual_g2` | after realigning stage 1, or when 1 moved the axis | in use: four bench sessions, 2026-11-18 to 2026-12-04 (RAM-F10s) |
 | 3a | Daily g1 offset check | the g1 offset and g1's home | every morning, lamp on | planned (below) |
-| 4 | g2 pointing | `manual_g2` (pairing with g1, and offset) | after realigning between the stages | aperture scan (`fit-g2`); applies one offset only, so not when the offsets change with wavelength (RAM-F11s) |
+| 4 | g2 pointing | `manual_g2` (pairing with g1, and offset) | after realigning between the stages | aperture scan (`fit-g2`): the g1:g2 pairing line, from three or more centres (RAM-F11s, DECISIONS §10) |
 | 5 | Stage 2: g3/g4 | `manual_g3`, `manual_g4` | after realigning stage 2 | run files, fit and g4 slit scan ready; first bench session to come (#29) |
 | 6 | Polarisation response | not yet defined | before choosing the periscope geometry | to follow |
 
@@ -304,11 +304,16 @@ beam crosses the aperture, and the middle of that window is where g2 centres the
   with wavelength; four or more tell a straight pairing from a curved one (`plan --g2-centres`).
 
 **Reading the result.** `fit-g2` reports, for each centre, the g2 offset from the calibration in
-use. If the offsets agree between centres (its gate "offsets agree between centres" passes),
-the pairing is right and one offset is all g2 needs: `fit-g2 --apply` adds it. If they change
-with wavelength, the pairing is wrong (RAM-F11s), and a constant offset only moves the error
-from the middle to the ends: do not apply it. A `fit-g2` that proposes a new pairing from the
-scan is being built.
+use, and fits the aligned g2 against g1's count as a straight line: the pairing (DECISIONS §10).
+That line is what it proposes, and `fit-g2 --apply` writes it to `manual_g2` (wl_to_g2 = the line
+of wl_to_g1). The report shows it beside the old proposal, one constant offset.
+- **Gate `pairing line fit`:** the line's residual at each centre; it warns above 1 step and
+  fails above 2 (then `--apply` refuses). It needs three or more centres; with fewer, the
+  constant offset is proposed and the gate says so.
+- **Gate `offsets agree between centres`:** warns when the offsets from the pairing in use
+  differ: the pairing in use is wrong (RAM-F11s), which the line replaces.
+- **`--offset-only`** proposes the constant offset instead. Use it only when the offsets agree:
+  otherwise it moves the error from the middle to the ends.
 
 **When to redo it.** After realigning stage 1 or the relay between the stages, and to check g2
 after a g1 calibration is applied: `fit --apply` carries g2 along with g1 at the pairing in use,

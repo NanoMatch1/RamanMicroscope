@@ -21,7 +21,7 @@ Modules, in pipeline order:
 - calibration_checks   the gates (registry: @edge_calibration_check)
 - report, plots        report.txt, results.json with provenance, PNGs
 - pinhole_scan         one g2 pinhole scan: light per frame along the tracked band, window fit
-- g2_analysis          a g2 pinhole session: offset per centre, target band row, proposal
+- g2_analysis          a g2 pinhole session: offset per centre, g1:g2 pairing line, proposals
 - g2_checks            the g2 gates (registry: @g2_pointing_check)
 - g2_report, g2_plots  the g2 report.txt, results.json and g2_pinhole.png
 - promotion            writing either result into the master calibration

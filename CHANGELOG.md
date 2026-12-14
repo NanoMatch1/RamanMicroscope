@@ -42,6 +42,23 @@ fixes.
   `bench_session/`.
 
 
+## fit-g2 proposes g2's pairing with g1, not one offset (2026-12-14)
+
+DECISIONS §10; notebook RAM-F11s.
+
+- `python -m filter_calibration fit-g2` fits the aligned g2 count against g1's count as a straight
+  line over the stage 2 entrance scans and proposes it: wl_to_g2 = slope * wl_to_g1 + intercept.
+  `--apply` writes it (history entries now carry `method`). It needs three or more centres; with
+  fewer the constant offset is proposed and the report says why.
+- New gate `pairing line fit`: warns when the line misses a centre by more than 1 step, fails
+  above 2. `offsets agree between centres` still warns when the pairing in use is wrong.
+- `--offset-only` proposes the old constant offset instead. The report shows both proposals and
+  marks the one `--apply` would write; results.json format `stage1_g2_pinhole/2` adds
+  `proposals`, `proposal_asked_for` and `pairing_not_proposed`.
+- The band row is no longer described as a readout of g2 (it barely moves with g2, RAM-F11s):
+  docstrings, report column "row at centre", plot titles.
+
+
 ## `plan`'s default centres stop at 920 nm (2026-12-08)
 
 - `python -m filter_calibration plan` no longer adds a 960 nm centre by default: 960 nm mid-chip

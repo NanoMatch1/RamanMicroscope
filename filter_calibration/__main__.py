@@ -20,8 +20,10 @@ from the repository root.
         also writes the proposed g1 and g2 entries into the master calibration (backed up first),
         and refuses if a gate check fails
     python -m filter_calibration fit-g2 data/runfile_logs/stage1_g2_pinhole_*_20261202_*.txt
-        analyses g2 pinhole scans (taken after the g1 calibration was applied): the g2 offset,
-        in data/filter_calibration_reports/stage1_g2_<time>/; --apply writes it to manual_g2
+        analyses g2 pinhole scans (taken after the g1 calibration was applied): g2's pairing
+        with g1 (a straight line in counts, from three or more centres) and, beside it, one
+        constant offset, in data/filter_calibration_reports/stage1_g2_<time>/; --apply writes
+        the pairing to manual_g2 (--offset-only: the constant offset instead)
 
     python -m filter_calibration manual data/runfile_logs/stage1_*_20261201_*.txt
         the same analysis, but first shows every fit in a window and lets you choose the band's
@@ -87,7 +89,7 @@ from bench_session.folders import notebook_directory as find_notebook_directory
 from .bench_session_bundle import (BundleError, choose_master, notebook_directory, plan_bundle,
                                    session_folder_for, write_bundle)
 from .calibration_checks import run_edge_checks
-from .g2_analysis import analyse_g2_session
+from .g2_analysis import OFFSET, PAIRING, G2AnalysisSettings, analyse_g2_session
 from .g2_checks import run_g2_checks
 from .g2_plots import save_g2_plots
 from .g2_report import write_g2_report
@@ -97,7 +99,7 @@ from .manual_review import (ManualSelectionError, ReviewSettings, frames_needing
                             read_selections)
 from .manual_review_session import ReviewCancelled, review_session
 from .plots import save_all_plots
-from .promotion import apply_g2_offset, apply_proposed_calibration
+from .promotion import apply_g2_proposal, apply_proposed_calibration
 from .report import REPOSITORY_ROOT, new_report_directory, provenance, write_report
 from .run_files import (DEFAULT_G2_CENTRES_NM, DEFAULT_G4_CENTRES_NM, DEFAULT_OUTPUT_DIRECTORY,
                         DEFAULT_TRIAX_CENTRES_NM, EDGE_RUN_KINDS, G2_SCAN_HALF_RANGE_STEPS,
@@ -299,7 +301,11 @@ def build_argument_parser():
     fit_g2.add_argument('--no-plots', action='store_true',
                         help='skip the plot (made by default), for headless runs')
     fit_g2.add_argument('--apply', action='store_true',
-                        help='write the g2 offset into manual_g2 of the master calibration')
+                        help='write the proposed g2 entries into manual_g2 of the master '
+                             'calibration')
+    fit_g2.add_argument('--offset-only', action='store_true',
+                        help='propose one constant offset instead of the g1:g2 pairing line '
+                             '(right only when the offsets agree between centres)')
 
     fit_g4 = subcommands.add_parser(
         'fit-g4', help='analyse stage 2 g4 slit scans from their run logs (a measurement: '
@@ -420,7 +426,8 @@ def run_fit_g2(arguments):
     found = read_session(run_logs, data_directory)
     with open(arguments.master) as master_file:
         master = json.load(master_file)
-    session_analysis = analyse_g2_session(found, master)
+    settings = G2AnalysisSettings(proposal=OFFSET if arguments.offset_only else PAIRING)
+    session_analysis = analyse_g2_session(found, master, settings)
     check_results = run_g2_checks(session_analysis)
     report_directory = new_report_directory(report_parent, prefix='stage1_g2')
     keep_master_copy(arguments, report_directory, arguments.master)
@@ -428,10 +435,10 @@ def run_fit_g2(arguments):
     applied = None
     if arguments.apply:
         if any_failed(check_results) or session_analysis.proposed is None:
-            print('Not applied: a gate check failed or there is no offset to apply.')
+            print('Not applied: a gate check failed or there is nothing to apply.')
         else:
-            applied = apply_g2_offset(session_analysis.proposed, arguments.master,
-                                      arguments.backup_directory, report_directory)
+            applied = apply_g2_proposal(session_analysis.proposed, arguments.master,
+                                        arguments.backup_directory, report_directory)
     print(write_g2_report(report_directory, session_analysis, check_results, provenance_record,
                           applied), end='')
     if not arguments.no_plots:
