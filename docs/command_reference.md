@@ -2,7 +2,7 @@
 
 _Generated from the command docstrings by `tools/build_command_reference.py`; do not edit by hand. Change the docstring and re-run the script._
 
-_Built from git e9f3d50 on feature/bench-sessions, with uncommitted changes._
+_Built from git 9ec170b on feature/bench-sessions._
 
 Type a command and its arguments at the prompt, separated by spaces, e.g. `st 800`. `help` prints the same text; `exit` closes the camera and quits.
 
@@ -1170,8 +1170,10 @@ from the repository root.
         also writes the proposed g1 and g2 entries into the master calibration (backed up first),
         and refuses if a gate check fails
     python -m filter_calibration fit-g2 data/runfile_logs/stage1_g2_pinhole_*_20261202_*.txt
-        analyses g2 pinhole scans (taken after the g1 calibration was applied): the g2 offset,
-        in data/filter_calibration_reports/stage1_g2_<time>/; --apply writes it to manual_g2
+        analyses g2 pinhole scans (taken after the g1 calibration was applied): g2's pairing
+        with g1 (a straight line in counts, from three or more centres) and, beside it, one
+        constant offset, in data/filter_calibration_reports/stage1_g2_<time>/; --apply writes
+        the pairing to manual_g2 (--offset-only: the constant offset instead)
 
     python -m filter_calibration manual data/runfile_logs/stage1_*_20261201_*.txt
         the same analysis, but first shows every fit in a window and lets you choose the band's
