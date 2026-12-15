@@ -7,6 +7,8 @@ Closing a bench session (`session end`): what makes its folder self-contained ev
 - data/master_calibrations/<first 12 of SHA-256>.json: each master calibration the run logs'
   headers record, found among the candidates (the master and its backups), also when it differs
   only in line endings (a Windows checkout);
+- data/line_walks/ (wavelength-axis walks, written there by speccal) is left as it is: small
+  enough to commit, so it is not in the manifest;
 - README.md: a skeleton in the notebook's order, listing the runs; written only if there is none,
   so closing again (after more runs) never overwrites what was written.
 
@@ -130,7 +132,7 @@ def _frame_count(run_log_path):
         if os.path.isdir(folder) else 0
 
 
-def readme_skeleton(session_name, run_log_paths, masters):
+def readme_skeleton(session_name, run_log_paths, masters, line_walk_names=()):
     """The session README to be completed, in the notebook's order."""
     lines = [f'# {session_name}', '',
              '## What happened on the bench', '',
@@ -151,12 +153,16 @@ def readme_skeleton(session_name, run_log_paths, masters):
                      f'| {_frame_count(path)} |')
     lines += ['', 'Master calibrations the runs used (`data/master_calibrations/`): '
               + (', '.join(f'`{file_name}`' if file_name else f'{sha[:12]} (not found)'
-                           for sha, file_name in masters.items()) or 'none recorded') + '.',
-              '', '## How to run', '',
+                           for sha, file_name in masters.items()) or 'none recorded') + '.']
+    if line_walk_names:
+        lines += ['', 'Wavelength-axis line walks (`data/line_walks/`, committed): '
+                  + ', '.join(f'`{name}`' for name in line_walk_names) + '.']
+    lines += ['', '## How to run', '',
               'Each analysis is in `output/`, one folder per run of it, with the command that '
               're-runs it. A new one, from the RamanMicroscope checkout:', '', '```',
               f'python -m filter_calibration fit --session {session_name}',
               f'python -m filter_calibration fit --session {session_name} --runs <run times>',
+              f'python -m wavelength_calibration fit --session {session_name}',
               '```', '',
               '## Conclusions', '', '_Each with its figure or table and the RAM-F# it feeds._',
               '', '## Next on the bench', '', '_What the next session should do._', '']
@@ -173,13 +179,20 @@ def close_session(folder, candidate_master_paths):
     _, file_count = write_manifest(folder.path)
     lines.insert(0, f'[session] {folder.name}: {len(run_log_paths)} run logs, {file_count} raw '
                     'files in the manifest')
+    line_walk_names = sorted(name for name in os.listdir(folder.line_walk_directory)
+                             if name.endswith('.json')) \
+        if os.path.isdir(folder.line_walk_directory) else []
+    if line_walk_names:
+        lines.append(f'[session] {len(line_walk_names)} line walks in data/line_walks/ '
+                     '(committed with the session)')
     readme_path = os.path.join(folder.path, 'README.md')
     if os.path.exists(readme_path):
         lines.append('[session] README.md kept as it is (it exists)')
     else:
         with open(readme_path, 'w') as readme:
-            readme.write(readme_skeleton(folder.name, run_log_paths, masters))
+            readme.write(readme_skeleton(folder.name, run_log_paths, masters,
+                                         line_walk_names))
         lines.append('[session] README.md skeleton written: complete it, then commit the '
-                     'README, data/manifest.sha256, data/master_calibrations/ and output/ '
-                     '(data/raw/ stays out of git)')
+                     'README, data/manifest.sha256, data/master_calibrations/, '
+                     'data/line_walks/ and output/ (data/raw/ stays out of git)')
     return lines

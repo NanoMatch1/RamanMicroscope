@@ -826,7 +826,7 @@ def test_reading_triax_positions_ignores_away_visits_and_refuses_a_contradiction
 
 # ---------------------------------------------------------------------------- g2 pinhole scans
 
-from filter_calibration.g2_analysis import analyse_g2_session
+from filter_calibration.g2_analysis import OFFSET, G2AnalysisSettings, analyse_g2_session
 from filter_calibration.g2_checks import run_g2_checks
 from filter_calibration.pinhole_scan import fit_window, window_model
 
@@ -850,14 +850,19 @@ def g2_bench(offset_steps=G2_TRUE_OFFSET_STEPS, master=None, **overrides):
 
 
 def play_g2_scans(workspace, bench, centres=(760, 840, 920), pinhole='stage2', master=None,
-                  log_name='g2.txt'):
+                  log_name='g2.txt', half_range_steps=G2_SCAN['half_range_steps']):
     player = RunFilePlayer(bench, workspace['data'], workspace['logs'], master or load_master())
     return player.play(run_files.g2_pinhole_scan_lines(pinhole, centres, CHIP_PLACEMENT,
-                                                       **G2_SCAN), log_name)
+                                                       half_range_steps=half_range_steps),
+                       log_name)
 
 
-def analyse_g2(workspace, logs, master=None):
-    return analyse_g2_session(read_session(logs, workspace['data']), master or load_master())
+def analyse_g2(workspace, logs, master=None, settings=G2AnalysisSettings()):
+    return analyse_g2_session(read_session(logs, workspace['data']), master or load_master(),
+                              settings)
+
+
+OFFSET_ONLY = G2AnalysisSettings(proposal=OFFSET)
 
 
 def test_g2_scan_names_parse_back_and_the_edge_analysis_leaves_them_alone(workspace):
@@ -891,8 +896,10 @@ def test_window_fit_finds_the_centre_whatever_the_beam_and_pinhole_sizes(width, 
 
 
 def test_g2_scans_recover_the_offset_the_target_row_and_the_rows_per_step(workspace):
+    """A bench whose g2 sits a constant 3 steps off the master's (curved) pairing: the offset
+    proposal (--offset-only) recovers it and every gate passes."""
     bench = g2_bench()
-    analysis = analyse_g2(workspace, [play_g2_scans(workspace, bench)])
+    analysis = analyse_g2(workspace, [play_g2_scans(workspace, bench)], settings=OFFSET_ONLY)
     assert [scan.centre_nm for scan in analysis.scans] == [760, 840, 920]
     for scan in analysis.scans:
         assert abs(scan.offset_steps - G2_TRUE_OFFSET_STEPS) < 0.15, scan.offset_steps
@@ -919,14 +926,14 @@ def test_g2_mismatch_across_the_chip_is_measured_and_does_not_move_the_offset(wo
     assert verdicts(run_g2_checks(analysis))['g1 and g2 matched across the chip'] == WARN
 
 
-def test_fit_g2_command_applies_the_offset_and_a_rescan_then_reads_zero(workspace):
+def test_fit_g2_offset_only_applies_the_offset_and_a_rescan_then_reads_zero(workspace):
     master_copy = os.path.join(workspace['calibration'], 'master.json')
     shutil.copy(MASTER_PATH, master_copy)
     log = play_g2_scans(workspace, g2_bench())
     common = ['--data-directory', workspace['data'], '--master', master_copy,
               '--backup-directory', os.path.join(workspace['calibration'], 'backup'),
               '--report-directory', workspace['reports']]
-    assert filter_calibration_main(['fit-g2', log] + common + ['--apply']) == 0
+    assert filter_calibration_main(['fit-g2', log] + common + ['--apply', '--offset-only']) == 0
     [report_directory] = os.listdir(workspace['reports'])
     assert report_directory.startswith('stage1_g2_')
     report_files = sorted(os.listdir(os.path.join(workspace['reports'], report_directory)))
@@ -946,12 +953,119 @@ def test_fit_g2_command_applies_the_offset_and_a_rescan_then_reads_zero(workspac
                            'stage1_edge_calibration_history.json')) as history_file:
         [entry] = json.load(history_file)
     assert entry['kind'] == 'g2 pinhole (stage2)' and 'manual_g1' not in entry['applied']
+    assert entry['method'] == 'offset'
 
     shutil.rmtree(workspace['data'])
     os.makedirs(workspace['data'])
     rescan = analyse_g2(workspace, [play_g2_scans(workspace, g2_bench(), master=applied,
-                                                  log_name='g2_again.txt')], master=applied)
+                                                  log_name='g2_again.txt')], master=applied,
+                        settings=OFFSET_ONLY)
     assert abs(rescan.proposed.offset_steps) < 0.15
+
+
+# g2 = slope * g1 + intercept: the slope measured in RAM-F11s; the intercept puts the offsets
+# from the master's pairing at about -15 to +15 steps, so the windows sit inside the scan.
+TRUE_PAIRING = (-1.02, -11.0)
+PAIRING_CENTRES = (760, 840, 880, 920)
+PAIRING_SCAN_HALF_RANGE = 30
+
+
+def pairing_bench(pairing=TRUE_PAIRING, curvature_per_step_squared=0.0, **overrides):
+    """A bench whose g1 is exactly the master's and whose g2 centres the pinhole on a planted
+    pairing line in g1's count (plus an optional quadratic term, a pairing that is not a line)."""
+    master = load_master()
+    slope, intercept = pairing
+    settings = dict(SMALL_BENCH, band_row=100.0, band_rows_per_follower_step=0.1, aperture_in=True,
+                    true_edge_count_to_nm=tuple(master['manual_g1']['g1_to_wl']),
+                    true_edge_to_follower_centre=(curvature_per_step_squared, slope, intercept))
+    settings.update(overrides)
+    return SimulatedFilterBench(**settings)
+
+
+def test_g2_pairing_known_answer_recovers_the_planted_line_and_a_rescan_reads_zero(workspace):
+    """Known answer (DECISIONS §10): a planted straight pairing that differs from the master's
+    curved one. fit-g2 proposes the line, the gates pass apart from the warning that the pairing
+    in use is wrong, --apply writes it, and on a rescan with the new master the g2 that sg sets
+    centres the beam at every centre (the constant offset would leave the ends ~9 steps out)."""
+    master_copy = os.path.join(workspace['calibration'], 'master.json')
+    shutil.copy(MASTER_PATH, master_copy)
+    log = play_g2_scans(workspace, pairing_bench(), centres=PAIRING_CENTRES,
+                        half_range_steps=PAIRING_SCAN_HALF_RANGE)
+    analysis = analyse_g2(workspace, [log])
+    pairing = analysis.proposed
+    assert pairing is analysis.proposed_pairing
+    assert abs(pairing.slope - TRUE_PAIRING[0]) < 0.003, pairing.slope
+    assert abs(pairing.intercept - TRUE_PAIRING[1]) < 0.3, pairing.intercept
+    assert pairing.largest_residual_steps < 0.3
+    offset_spread = analysis.proposed_offset.spread_steps
+    assert offset_spread > 20, offset_spread      # the master's pairing is planted wrong
+    results = verdicts(run_g2_checks(analysis))
+    assert results['pairing line fit'] == PASS
+    assert results['offsets agree between centres'] == WARN
+    assert FAIL not in results.values(), results
+
+    common = ['--data-directory', workspace['data'], '--master', master_copy,
+              '--backup-directory', os.path.join(workspace['calibration'], 'backup'),
+              '--report-directory', workspace['reports'], '--no-plots']
+    assert filter_calibration_main(['fit-g2', log] + common + ['--apply']) == 0
+    with open(master_copy) as master_file:
+        applied = json.load(master_file)
+    assert applied['manual_g1'] == load_master()['manual_g1']
+    for wavelength in (700.0, 800.0, 950.0):     # g2_to_wl inverts the new wl_to_g2
+        count = np.polyval(applied['manual_g2']['wl_to_g2'], wavelength)
+        assert abs(np.polyval(applied['manual_g2']['g2_to_wl'], count) - wavelength) < 0.05
+    with open(os.path.join(workspace['calibration'],
+                           'stage1_edge_calibration_history.json')) as history_file:
+        [entry] = json.load(history_file)
+    assert entry['method'] == 'pairing' and abs(entry['pairing']['slope'] - TRUE_PAIRING[0]) < 0.003
+    [report_directory] = os.listdir(workspace['reports'])
+    with open(os.path.join(workspace['reports'], report_directory, 'report.txt')) as report_file:
+        report_text = report_file.read()
+    assert '[proposed] g1:g2 pairing' in report_text and '[not proposed] constant' in report_text
+
+    shutil.rmtree(workspace['data'])
+    os.makedirs(workspace['data'])
+    rescan = analyse_g2(workspace, [play_g2_scans(workspace, pairing_bench(), master=applied,
+                                                  centres=PAIRING_CENTRES,
+                                                  half_range_steps=PAIRING_SCAN_HALF_RANGE,
+                                                  log_name='g2_again.txt')], master=applied)
+    # What sg now does: the g2 it sets (the scan's offset-0 frame) centres the beam, to within
+    # the rounding of both counts. (The reported offsets read against g1_to_wl, whose separately
+    # fitted inverse misses wl_to_g1 by 0.9 g1 steps at 920 nm in this master, so they are not
+    # the measure here.)
+    for scan in rescan.scans:
+        [sg_record] = [record for record in scan.records
+                       if record.frame_name.follower_offset_steps == 0]
+        assert abs(scan.centre_count - sg_record.follower_count) < 0.8, \
+            (scan.centre_nm, scan.centre_count, sg_record.follower_count)
+    assert abs(rescan.proposed.slope - TRUE_PAIRING[0]) < 0.003
+
+
+def test_g2_pairing_needs_three_centres_and_proposes_the_offset_with_fewer(workspace):
+    analysis = analyse_g2(workspace, [play_g2_scans(workspace, pairing_bench(),
+                                                    centres=(800, 880),
+                                                    half_range_steps=PAIRING_SCAN_HALF_RANGE)])
+    assert analysis.proposed_pairing is None and analysis.proposed is analysis.proposed_offset
+    assert '2 centres measured, a line needs 3' in analysis.pairing_not_proposed
+    assert verdicts(run_g2_checks(analysis))['pairing line fit'] == WARN
+
+
+def test_g2_pairing_line_gate_fails_a_pairing_that_is_not_a_line_and_apply_refuses(workspace):
+    """A planted curved pairing (quadratic in g1's count): the line misses the centres by more
+    than 2 steps, the gate fails, and --apply leaves the master alone."""
+    master_copy = os.path.join(workspace['calibration'], 'master.json')
+    shutil.copy(MASTER_PATH, master_copy)
+    log = play_g2_scans(workspace, pairing_bench(curvature_per_step_squared=1.5e-4),
+                        centres=PAIRING_CENTRES, half_range_steps=PAIRING_SCAN_HALF_RANGE)
+    analysis = analyse_g2(workspace, [log])
+    assert analysis.proposed.largest_residual_steps > 2.0
+    assert verdicts(run_g2_checks(analysis))['pairing line fit'] == FAIL
+    filter_calibration_main(['fit-g2', log, '--data-directory', workspace['data'],
+                             '--report-directory', workspace['reports'], '--no-plots', '--apply',
+                             '--master', master_copy,
+                             '--backup-directory', os.path.join(workspace['calibration'], 'b')])
+    with open(master_copy) as master_file:
+        assert json.load(master_file) == load_master(), "a failed gate must leave the master alone"
 
 
 def test_g2_gates_fail_on_another_g1_calibration_and_a_window_off_the_scan(workspace):

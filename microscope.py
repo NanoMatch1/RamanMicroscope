@@ -23,6 +23,7 @@ from wavelength_calibration.fit_plots import plot_wavelength_axis_fit
 from wavelength_calibration.line_peaks import collapse_image_to_spectrum, slit_image_rows
 from wavelength_calibration.line_walk import DEFAULT_SAMPLES_PER_LINE, LineWalk, save_line_walk
 from wavelength_calibration.promotion import (FitOptions, fit_and_check_line_walk_files,
+                                              keep_master_beside_report,
                                               new_fit_report_path, new_timestamped_path,
                                               write_fit_report, write_model_to_master)
 from wavelength_calibration.provenance import file_sha256_text, software_version
@@ -645,8 +646,10 @@ class Microscope(Instrument):
         # attributes so tests can point them at temporary copies.
         self.master_calibration_path = os.path.join(interface.calibrationDir, 'master_calibration_microsteps_32.json')
         self.calibration_backup_directory = os.path.join(interface.calibrationDir, 'backup')
-        self.line_walk_directory = os.path.join(self.dataDir, 'calibration_line_walks')
-        self.calibration_fit_report_directory = os.path.join(self.dataDir, 'calibration_fit_reports')
+        # Line walks and axis fit reports go into the open bench session (DECISIONS section 9),
+        # else data/; see the line_walk_directory and calibration_fit_report_directory properties.
+        self._line_walk_directory_override = None
+        self._calibration_fit_report_directory_override = None
         self.line_walk_session_files = []
         # Read once: the code that runs is the code loaded now, even if files change later.
         self.software = software_version(self.scriptDir)
@@ -1628,7 +1631,7 @@ class Microscope(Instrument):
     @ui_callable
     def run_wavelength_axis_line_walk(self, reference='arhg', *walk_arguments):
         '''Walk known lines across the CCD with the TRIAX; save every spectrum.
-        Saved to data/calibration_line_walks/.
+        Saved to the open bench session's data/line_walks/ (else data/calibration_line_walks/).
         speccal / speccal arhg        Ar-Hg lamp lighting the TRIAX entrance slit (lines 696-935 nm)
         speccal external 785.12 0.2   one line measured on another instrument (the Tiger on the
                                       spare spectrometer): its wavelength and uncertainty in nm
@@ -1864,14 +1867,17 @@ class Microscope(Instrument):
                                        no longer tests the fit
         speccalfit curvature triaxorder=3 noplots   skip the plot (for headless runs)
         The walks are re-identified from their spectra. The report, with every gate's verdict and
-        advice, is saved to data/calibration_fit_reports/, with a plot of the fit and its
-        residuals beside it (a PNG of the same name) unless noplots is given.'''
+        advice, is saved to the open bench session's output/wavelength_axis_fit/ (else
+        data/calibration_fit_reports/), with a plot of the fit and its residuals beside it (a PNG
+        of the same name) unless noplots is given, and in a session a copy of the master
+        calibration the fit started from (<report name>_master_used.json).'''
         command_line = ' '.join(['speccalfit', *map(str, fit_options)])
         plot_requested, fit_options = self._split_plot_option(fit_options)
         outcome = self._fit_session_line_walks(fit_options)
         if outcome is None:
             return None
         report_path = new_fit_report_path(self.calibration_fit_report_directory)
+        self._keep_master_in_bench_session(report_path)
         report_text = write_fit_report(report_path, outcome, self.line_walk_session_files,
                                        master_path=self.master_calibration_path,
                                        command_line=command_line)
@@ -1884,13 +1890,15 @@ class Microscope(Instrument):
     def apply_wavelength_axis_line_walks(self, *fit_options):
         '''Fit this session's walks and, if no gate check fails, write the master calibration.
         Takes the same options as speccalfit (including noplots). The master file is backed up
-        first; the report and plot are saved to data/calibration_fit_reports/ either way.'''
+        first; the report and plot are saved either way, where speccalfit saves them (in a bench
+        session, with a copy of the master as it was before the apply).'''
         command_line = ' '.join(['speccalapply', *map(str, fit_options)])
         plot_requested, fit_options = self._split_plot_option(fit_options)
         outcome = self._fit_session_line_walks(fit_options)
         if outcome is None:
             return None
         report_path = new_fit_report_path(self.calibration_fit_report_directory)
+        self._keep_master_in_bench_session(report_path)
         if plot_requested:
             self._plot_wavelength_axis_fit(outcome, report_path)
         if outcome.fit is None or outcome.gates_failed:
@@ -1915,6 +1923,11 @@ class Microscope(Instrument):
         self.micro_log.info(f"Wavelength axis calibration applied. Previous master file: "
                             f"{backup_path}")
         return outcome.fit
+
+    def _keep_master_in_bench_session(self, report_path):
+        '''In a bench session, copy the master the fit starts from beside its report.'''
+        if self._open_bench_session is not None and os.path.isfile(self.master_calibration_path):
+            keep_master_beside_report(self.master_calibration_path, report_path)
 
     def _split_plot_option(self, fit_options):
         '''(a plot is wanted: 'noplots' was not given, the other speccalfit options).'''
@@ -2043,7 +2056,7 @@ class Microscope(Instrument):
         speccalexport            this session's walks (or the newest saved walk if none this session)
         speccalexport <files>    the given line walk JSON files
         Observed = wavelength the calibration in use gives the fitted line pixel at its TRIAX position; expected = lamp
-        line wavelength. Saved to data/calibration_fit_reports/ as spectral_calibration_scatter_<time>.csv.'''
+        line wavelength. Saved as spectral_calibration_scatter_<time>.csv where speccalfit saves its reports.'''
         paths = list(line_walk_paths) or list(self.line_walk_session_files)
         if not paths and os.path.isdir(self.line_walk_directory):
             saved = sorted(name for name in os.listdir(self.line_walk_directory)
@@ -2289,6 +2302,42 @@ class Microscope(Instrument):
         return scan_data
     
    
+    # Where the wavelength-axis calibration writes. Assigning a folder to either one (tests do)
+    # fixes it there; assigning None goes back to the open session, else data/.
+    WAVELENGTH_AXIS_FIT_REPORT_FOLDER = 'wavelength_axis_fit'
+
+    @property
+    def _open_bench_session(self):
+        return getattr(self.interface, 'bench_session', None)
+
+    @property
+    def line_walk_directory(self):
+        """The open bench session's data/line_walks/, else data/calibration_line_walks/."""
+        if self._line_walk_directory_override:
+            return self._line_walk_directory_override
+        if self._open_bench_session is not None:
+            return self._open_bench_session.line_walk_directory
+        return os.path.join(self.dataDir, 'calibration_line_walks')
+
+    @line_walk_directory.setter
+    def line_walk_directory(self, directory):
+        self._line_walk_directory_override = directory
+
+    @property
+    def calibration_fit_report_directory(self):
+        """The open bench session's output/wavelength_axis_fit/, else
+        data/calibration_fit_reports/."""
+        if self._calibration_fit_report_directory_override:
+            return self._calibration_fit_report_directory_override
+        if self._open_bench_session is not None:
+            return self._open_bench_session.report_directory(
+                self.WAVELENGTH_AXIS_FIT_REPORT_FOLDER)
+        return os.path.join(self.dataDir, 'calibration_fit_reports')
+
+    @calibration_fit_report_directory.setter
+    def calibration_fit_report_directory(self, directory):
+        self._calibration_fit_report_directory_override = directory
+
     @property
     def current_laser_wavenumber(self):
         '''

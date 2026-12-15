@@ -1,7 +1,7 @@
 """
 A g2 pinhole session analysed: at each centre wavelength, the g2 count that points the beam
-through the pinhole's centre, how far that is from the calibration in use, and the band's
-target row.
+through the pinhole's centre and how far that is from the calibration in use; across the
+centres, how g2 pairs with g1, and the new manual_g2 entries that follow.
 
 Convention, as for g1: the calibration is about the 'sg' wavelength. 'sg <centre>' puts g1's
 edge at the centre wavelength, to within the rounding of g1 to a whole count; the reference
@@ -14,11 +14,26 @@ are lit, the centre of all the light is used instead. The slope of that line is 
 mismatch, in g2 steps per nm.
 
 The offset at a centre is the scan's g2 centre minus the calibration in use at the reference
-wavelength, wl_to_g2(g1_to_wl(g1)). The proposed correction is one constant (the offsets'
-weighted mean) added to wl_to_g2: the band row on 2026-11-18 showed the pairing already holds
-g2's relative pointing to under a step across 720-920 nm (RAM-F5), so what is left is where
-it points, not how it changes. The gates say when the offsets disagree enough that one
-constant is not enough.
+wavelength, wl_to_g2(g1_to_wl(g1)).
+
+Two proposals are made from the reference scans, and settings.proposal chooses which is
+`proposed` (the one the gates judge and --apply writes); the report shows both:
+- 'pairing' (the default): the aligned g2 count as a straight line in g1's count, g2 = slope *
+  g1 + intercept, fitted unweighted over the centres (the window fits' uncertainties, a few
+  hundredths of a step, are far below the scatter between centres, which is the drives').
+  wl_to_g2 becomes slope * wl_to_g1 + intercept, with wl_to_g1 the calibration the scans were
+  taken with, so the pairing holds whatever g1's wavelength calibration is; g2_to_wl is fitted to
+  it over settings.inverse_fit_range_nm, at settings.inverse_order. Two matched gratings turning in mirror image pair
+  linearly, and the stage 1 scans of 2026-12-09 and 2026-12-14 lie on one line to under a step
+  while the master's pairing (a curve from 2025) left offsets growing from 9 to 37 steps across
+  760-920 nm (RAM-F11s). It needs settings.minimum_pairing_centres centres (a line through two
+  is not checked by anything); with fewer, the offset is proposed instead and the analysis says
+  why (pairing_not_proposed).
+- 'offset': one constant (the offsets' weighted mean) added to wl_to_g2, the proposal before
+  RAM-F11s: right only when the offsets agree between centres.
+
+The band's row is reported for each scan (rows per g2 step, and the row with g2 centred), as a
+check on the frames. It is not a readout of g2's pointing: it barely moves with g2 (RAM-F11s).
 
 The offsets are only meaningful against the g1 calibration the scan was taken with, so each
 scan's g1 counts are compared with what the calibration in use gives for 'sg <centre>'.
@@ -43,9 +58,20 @@ REFERENCE_PINHOLE = 'stage2'
 CROSS_CHECK_PINHOLE = 'stage1'
 
 
+PAIRING, OFFSET = 'pairing', 'offset'
+
+
 @dataclass(frozen=True)
 class G2AnalysisSettings:
     scan: PinholeScanSettings = PinholeScanSettings()
+    proposal: str = PAIRING                 # which proposal is `proposed`: PAIRING or OFFSET
+    minimum_pairing_centres: int = 3        # a line through two centres is not checked
+    # g2_to_wl is fitted to the new wl_to_g2 over this range: the working centres (720-920 nm)
+    # with the chip's +/-40 nm either side.
+    inverse_fit_range_nm: tuple = (680.0, 960.0)
+    # g2_to_wl's polynomial order: an order-2 inverse of the new wl_to_g2 misses by up to
+    # 0.35 nm over that range, order 4 by 0.002 nm (the master's own pair: 0.035 nm).
+    inverse_order: int = 4
 
 
 @dataclass
@@ -67,7 +93,8 @@ class CentreScan:
     centre_uncertainty: float = None
     mismatch_steps_per_nm: float = None     # slope of the block centres against wavelength
     master_count: float = None              # wl_to_g2(reference wavelength), in use
-    target_band_row: float = None           # band row (middle column) with the beam centred
+    target_band_row: float = None           # band row (middle column) with g2 centred: a check
+                                            # on the frames, not a g2 readout (RAM-F11s)
     triax_steps: int = None
     slit_width_um: float = None
 
@@ -92,6 +119,39 @@ class ProposedG2Offset:
     centres_nm: list
     wl_to_g2: list
     g2_to_wl: list
+    method: str = OFFSET
+
+    @property
+    def changes_at_centres_steps(self):
+        """How far the proposal moves g2 at each centre (the same constant at every one)."""
+        return [self.offset_steps] * len(self.centres_nm)
+
+
+@dataclass
+class ProposedG2Pairing:
+    """The aligned g2 count as a straight line in g1's count, and the master entries it gives."""
+    pinhole: str
+    centres_nm: list
+    g1_counts: list                         # the logged g1 count of each centre's scan
+    aligned_g2_counts: list                 # each scan's g2 centre
+    counts_in_use: list                     # the calibration in use at each centre
+    slope: float                            # g2 steps per g1 step
+    intercept: float
+    residuals_steps: list                   # aligned g2 minus the line, per centre
+    slope_in_use: float                     # a straight line through the counts in use
+    wl_to_g2: list
+    g2_to_wl: list
+    method: str = PAIRING
+
+    @property
+    def largest_residual_steps(self):
+        return float(np.max(np.abs(self.residuals_steps)))
+
+    @property
+    def changes_at_centres_steps(self):
+        """How far the proposal moves g2 at each centre: the line minus the calibration in use."""
+        return [float(self.slope * g1 + self.intercept - in_use)
+                for g1, in_use in zip(self.g1_counts, self.counts_in_use)]
 
 
 @dataclass
@@ -99,8 +159,18 @@ class G2SessionAnalysis:
     settings: G2AnalysisSettings
     frames_found: object                    # session.FramesFound
     scans: list = field(default_factory=list)       # CentreScan
-    proposed: ProposedG2Offset = None
+    proposed_offset: ProposedG2Offset = None
+    proposed_pairing: ProposedG2Pairing = None
+    pairing_not_proposed: str = None        # why the pairing was asked for but not proposed
     master: dict = field(default_factory=dict)      # the master's manual_g1 and manual_g2
+
+    @property
+    def proposed(self):
+        """The proposal the gates judge and --apply writes (settings.proposal; the offset when
+        the pairing cannot be fitted)."""
+        if self.settings.proposal == PAIRING and self.proposed_pairing is not None:
+            return self.proposed_pairing
+        return self.proposed_offset
 
     def scans_at(self, pinhole):
         return [scan for scan in self.scans if scan.pinhole == pinhole]
@@ -170,11 +240,16 @@ def _shifted_polynomial(coefficients, shift):
             np.poly1d(coefficients)(np.poly1d([1.0, -shift])).coeffs]
 
 
+def _measured_reference_scans(session_analysis):
+    return [scan for scan in session_analysis.scans_at(session_analysis.reference_pinhole)
+            if scan.offset_steps is not None]
+
+
 def propose_g2_offset(session_analysis):
     """ProposedG2Offset from the reference pinhole's scans, or None."""
     master = session_analysis.master
     pinhole = session_analysis.reference_pinhole
-    scans = [scan for scan in session_analysis.scans_at(pinhole) if scan.offset_steps is not None]
+    scans = _measured_reference_scans(session_analysis)
     if not scans or 'manual_g2' not in master:
         return None
     offsets = np.array([scan.offset_steps for scan in scans])
@@ -190,6 +265,39 @@ def propose_g2_offset(session_analysis):
         g2_to_wl=_shifted_polynomial(master['manual_g2']['g2_to_wl'], offset))
 
 
+def propose_g2_pairing(session_analysis):
+    """(ProposedG2Pairing or None, why not). The line needs one logged g1 count per scan and
+    settings.minimum_pairing_centres centres."""
+    master, settings = session_analysis.master, session_analysis.settings
+    if 'manual_g1' not in master or 'manual_g2' not in master:
+        return None, 'the master has no manual_g1 or manual_g2'
+    scans = [scan for scan in _measured_reference_scans(session_analysis)
+             if len(scan.g1_counts) == 1]
+    if len(scans) < settings.minimum_pairing_centres:
+        return None, (f'{len(scans)} centre{"" if len(scans) == 1 else "s"} measured, a line '
+                      f'needs {settings.minimum_pairing_centres}: the constant offset is '
+                      'proposed instead')
+    g1_counts = np.array([scan.g1_counts[0] for scan in scans], dtype=float)
+    aligned_g2 = np.array([scan.centre_count for scan in scans])
+    counts_in_use = np.array([scan.master_count for scan in scans])
+    slope, intercept = np.polyfit(g1_counts, aligned_g2, 1)
+    wl_to_g2 = slope * np.array(master['manual_g1']['wl_to_g1'], dtype=float)
+    wl_to_g2[-1] += intercept
+    wavelengths = np.linspace(*settings.inverse_fit_range_nm, 50)
+    g2_to_wl = np.polyfit(np.polyval(wl_to_g2, wavelengths), wavelengths, settings.inverse_order)
+    return ProposedG2Pairing(
+        pinhole=session_analysis.reference_pinhole, centres_nm=[scan.centre_nm for scan in scans],
+        g1_counts=[int(value) for value in g1_counts],
+        aligned_g2_counts=[float(value) for value in aligned_g2],
+        counts_in_use=[float(value) for value in counts_in_use],
+        slope=float(slope), intercept=float(intercept),
+        residuals_steps=[float(value) for value in
+                         aligned_g2 - (slope * g1_counts + intercept)],
+        slope_in_use=float(np.polyfit(g1_counts, counts_in_use, 1)[0]),
+        wl_to_g2=[float(value) for value in wl_to_g2],
+        g2_to_wl=[float(value) for value in g2_to_wl]), None
+
+
 def analyse_g2_session(frames_found, master_calibration, settings=G2AnalysisSettings(),
                        frame_loader=load_frame):
     """G2SessionAnalysis of a session read by session.read_session."""
@@ -199,5 +307,8 @@ def analyse_g2_session(frames_found, master_calibration, settings=G2AnalysisSett
                 if key in master_calibration})
     session_analysis.scans = [analyse_scan(scan, master_calibration, settings, frame_loader)
                               for scan in group_scans(frames_found)]
-    session_analysis.proposed = propose_g2_offset(session_analysis)
+    session_analysis.proposed_offset = propose_g2_offset(session_analysis)
+    session_analysis.proposed_pairing, why_not = propose_g2_pairing(session_analysis)
+    if settings.proposal == PAIRING:
+        session_analysis.pairing_not_proposed = why_not
     return session_analysis

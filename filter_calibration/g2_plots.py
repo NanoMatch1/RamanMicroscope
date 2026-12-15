@@ -9,8 +9,10 @@ Four panels:
   should be symmetric;
 - the block centres against wavelength, with their straight line and the centre at the sg
   wavelength (star): the g1:g2 mismatch is the slope;
-- the band's row against g2, with the target row at the fitted centre (star, issue #37);
-- each centre's offset with its uncertainty, and the proposed constant (grey).
+- the band's row against g2, with the row at the fitted centre (star): a check on the frames,
+  not a g2 readout (it barely moves with g2, RAM-F11s);
+- each centre's offset with its uncertainty, and how far the proposal moves g2 there (grey: a
+  line through the centres for the pairing, a band for the constant offset).
 
 Uses matplotlib's Figure directly (no pyplot), so nothing is drawn on screen.
 """
@@ -81,7 +83,10 @@ def plot_g2_pinhole(session_analysis, path):
                                  markersize=6, label=label)
 
     proposed = session_analysis.proposed
-    if proposed is not None:
+    if proposed is session_analysis.proposed_pairing and proposed is not None:
+        offset_axes.plot(proposed.centres_nm, proposed.changes_at_centres_steps, '-',
+                         color=MASTER_COLOUR, linewidth=1)
+    elif proposed is not None:
         offset_axes.axhline(proposed.offset_steps, color=MASTER_COLOUR, linewidth=1)
         offset_axes.axhspan(proposed.offset_steps - proposed.offset_uncertainty,
                             proposed.offset_steps + proposed.offset_uncertainty,
@@ -101,8 +106,8 @@ def plot_g2_pinhole(session_analysis, path):
                steps_label, 'light / window peak'),
               ('g2 centre per wavelength block; star = at the sg wavelength', 'wavelength (nm)',
                steps_label),
-              ('band row (middle column); star = target row', steps_label, 'CCD row'),
-              ('offset from the calibration in use; grey = proposed', 'centre (nm)',
+              ('band row (middle column); star = with g2 centred', steps_label, 'CCD row'),
+              ('offset from the calibration in use; grey = what the proposal moves', 'centre (nm)',
                'g2 steps'))
     for axes, (title, x_label, y_label) in zip((light_axes, block_axes, row_axes, offset_axes),
                                                titles):

@@ -273,3 +273,63 @@ the log and the result is enough, and a bench run should not be blocked by a ver
 `interface_run_me.py` (`session`, `run_typed_command`, `runfile`),
 `acquisitioncontrol/acqcontrol.py` (`frame_identity_provider`), `filter_calibration/session.py`,
 `calibration_checks.py` (`check_frame_identities`), `__main__.py` (`--session`, `--runs`).
+
+**The wavelength axis (2026-12-09):** `speccal` saves its walks into the open session's
+`data/line_walks/`, and `speccalfit`, `speccalapply`, `speccalzero` and `speccalexport` their
+reports into `output/wavelength_axis_fit/`, a fit's report beside a copy of the master it started
+from (`<report name>_master_used.json`); `python -m wavelength_calibration fit --session <name>
+[--runs ...]` fits the session's walks offline. Without a session they write to `data/` as before.
+The walks are committed, not put in the git-ignored `data/raw/`: a walk is one JSON of about
+0.5 MB holding every spectrum its fit reads, so the axis fit re-runs from the notebook without
+waiting for the raw data to arrive (rejected: `data/raw/line_walks/`, which keeps the evidence
+off the notebook until the raw data is synced). The master copy is per report, not one
+`master_calibration_used.json` per folder as in `filter_calibration`, because axis reports share
+one folder and an apply changes the master between two of them. (`Microscope.line_walk_directory`,
+`calibration_fit_report_directory`; `wavelength_calibration/__main__.py`.)
+
+## §10 fit-g2 proposes g2's pairing with g1 as a straight line in counts, not one offset
+
+**Decision:** `fit-g2` fits the aligned g2 count (the scan's window centre) against g1's logged
+count over the stage 2 entrance scans, as a straight line, unweighted: g2 = slope * g1 +
+intercept. The proposal it applies is wl_to_g2 = slope * wl_to_g1 + intercept (wl_to_g1 the
+calibration the scans were checked against), with g2_to_wl fitted to it over 680-960 nm (order 4: an order-2 inverse missed by 0.35 nm). The line
+needs three or more centres; with fewer, the constant offset is proposed and the report says why.
+A new gate, `pairing line fit`, warns when the line misses a centre by more than 1 step and fails
+above 2 (so `--apply` refuses). The constant offset (the proposal before) is still computed and
+shown beside the line; `--offset-only` makes it the proposal. The gate `offsets agree between
+centres` still warns when the offsets from the pairing in use differ, so a wrong pairing in use
+is always seen. The band's row is still measured and reported, as a check on the frames, but is
+no longer described as a readout of g2.
+
+**Why:** the stage 1 pinhole scans of 2026-12-09 and 2026-12-14 put the aligned g2 on one
+straight line in g1's count, -1.019 steps per step, to under 0.7 steps over 760-920 nm on both
+days, while the pairing in use (a curve fitted in 2025, carried along unchanged by every g1
+apply since) gave offsets of +9 to +37 steps across the same range (RAM-F11s). A constant offset
+leaves the ends off by half that spread, so applying it would have made 760 and 880-920 nm worse.
+Two matched gratings turning in mirror image pair linearly in angle, and the counts are linear in
+angle, so a line is the physical model; it is fitted in counts, not wavelength, so it holds
+whatever g1's wavelength calibration later becomes (a g1 apply carries g2 along at this pairing).
+The same scans show the band's row moves only about 0.1 rows per g2 step, so the band-row reading
+of g2 (RAM-F5, issue #37) was dropped from the docs.
+
+**Checked:** known-answer tests on the simulated bench: a planted straight pairing that differs
+from the master's is recovered (slope within 0.003, intercept within 0.3 steps), applied, and a
+rescan with the new master finds the g2 that `sg` sets centring the beam at every centre (within
+the counts' rounding); a planted curved pairing fails
+the line gate and leaves the master alone; with two centres the offset is proposed. The constant-
+offset tests run with `--offset-only` and give the same results as before. On the real sessions
+the window centres are not changed by this, only what is proposed from them: run on the two
+sessions' fit-g2 results (raw frames on the bench PC), `propose_g2_pairing` gives -1.0185 and
+-1.0210 steps per step, each with residuals under 0.6 steps (RAM-F11s, its analysis folder).
+
+**Rejected alternatives:** keeping the constant offset as the default (the code-style rule for a
+toggle whose default reproduces the old result) because the old result is known to be wrong
+whenever the offsets disagree, and a plain `fit-g2 --apply` would write it; a correction that
+adds a line in g1 to the old curve (it keeps the old curve's bend, which the scans do not show);
+a quadratic pairing (no evidence of curvature, and with three or four centres it would fit
+noise); refusing `--apply` on any warning (the other fit commands refuse only on a failure).
+
+**Where:** `filter_calibration/g2_analysis.py` (`propose_g2_pairing`, `ProposedG2Pairing`,
+`G2AnalysisSettings.proposal`), `g2_checks.py` (`check_pairing_line`, `check_offsets_agree`,
+`check_offset_size`), `g2_report.py`, `g2_plots.py`, `promotion.py` (`apply_g2_proposal`),
+`__main__.py` (`--offset-only`).

@@ -67,6 +67,18 @@ class BenchSessionFolder:
     def output_directory(self):
         return os.path.join(self.path, 'output')
 
+    @property
+    def line_walk_directory(self):
+        """data/line_walks/: the wavelength-axis line walks (speccal). Unlike data/raw/ they
+        are committed: each walk is one JSON of about 0.5 MB holding every spectrum its fit
+        reads, so the axis fit re-runs from the notebook alone."""
+        return os.path.join(self.data_directory, 'line_walks')
+
+    def report_directory(self, analysis):
+        """output/<analysis>/: where one analysis writes its reports ('calibration_fit',
+        'wavelength_axis_fit', ...)."""
+        return os.path.join(self.output_directory, analysis)
+
     def exists(self):
         return os.path.isdir(self.path)
 
@@ -119,15 +131,23 @@ def select_run_logs(log_paths, run_kinds=None, run_ids=None):
     logs never among them; None takes every log but the typed-commands ones."""
     log_paths = list(log_paths)
     if run_ids:
-        chosen = []
-        for run_id in run_ids:
-            matches = [path for path in log_paths if run_id in os.path.basename(path)]
-            if not matches:
-                raise BenchSessionError(
-                    f"--runs {run_id}: no run log of the session matches; its logs are "
-                    + ', '.join(os.path.basename(path) for path in log_paths))
-            chosen += [path for path in matches if path not in chosen]
-        return [path for path in log_paths if path in chosen]
+        return select_by_name(log_paths, run_ids, 'run log')
     return [path for path in log_paths
             if not run_kind_of(path).startswith(TYPED_COMMANDS_LOG_PREFIX)
             and (run_kinds is None or run_kind_of(path) in run_kinds)]
+
+
+def select_by_name(paths, name_parts, kind='file'):
+    """The paths whose file name contains any of name_parts (`--runs`), in their given order.
+    Each part must match at least one path, so a mistyped ID is an error (BenchSessionError
+    naming what there is), not a silently smaller selection."""
+    paths = list(paths)
+    chosen = []
+    for name_part in name_parts:
+        matches = [path for path in paths if name_part in os.path.basename(path)]
+        if not matches:
+            raise BenchSessionError(
+                f"--runs {name_part}: no {kind} of the session matches; there are "
+                + (', '.join(os.path.basename(path) for path in paths) or 'none'))
+        chosen += [path for path in matches if path not in chosen]
+    return [path for path in paths if path in chosen]

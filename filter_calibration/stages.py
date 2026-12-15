@@ -9,9 +9,9 @@ follower motor turns the second grating so the beam leaves the stage pointing th
 moves with the edge motor at the pairing ratio of the calibration in use.
 
 - Stage 1 (g1, g2): its edge is the laser-injection mirror's cleaved edge. A periscope after it
-  turns its dispersion plane vertical, so a g2 pointing error moves the band along the TRIAX slit:
-  the band's row on the CCD reads g2's pointing (band_row_tracks_pointing). `sg` moves all four
-  gratings to a wavelength.
+  turns its dispersion plane vertical, so the band's row is analysed against g1 and g2
+  (band_row_tracks_pointing). It barely moves with g2 (RAM-F11s): g2's pointing is measured by
+  the aperture scan (fit-g2), not the row. `sg` moves all four gratings to a wavelength.
 - Stage 2 (g3, g4): its edge is its intermediate slit. It sends its light into the TRIAX in the
   plane, with no periscope, so g4's pointing is not expected to move the band along the slit.
   It has 300 grooves/mm gratings on motors geared for 1200 grooves/mm, so one step moves its edge
@@ -35,7 +35,7 @@ class StageDescription:
     follower_motor: str                 # turns with it, keeping the beam's pointing
     move_command: str                   # the command that puts both at a wavelength
     nominal_nm_per_step: float          # the edge's move per edge-motor step (sign included)
-    band_row_tracks_pointing: bool      # the follower's pointing moves the band along the slit
+    band_row_tracks_pointing: bool      # analyse the band's row against the motors (stage 1)
     walk_offsets_steps: tuple           # edge walk: edge-motor offsets round each centre
     edge_free_offset_steps: int         # edge walk: the open and closed frames, either side
     single_step_half_range_steps: int   # single steps: from -this to +this

@@ -6,8 +6,8 @@ gate check fails.
   manual_g1, g1_to_wl and wl_to_g1) and follower entry (manual_g2, wl_to_g2 and g2_to_wl), the
   follower moved with the edge motor at the master's pairing; stage 2 likewise writes manual_g3
   and manual_g4.
-- A g2 pinhole session (apply_g2_offset) writes manual_g2 only: wl_to_g2 shifted by the
-  measured offset and g2_to_wl to match.
+- A g2 pinhole session (apply_g2_proposal) writes manual_g2 only: wl_to_g2 and g2_to_wl from
+  the measured pairing line (or, with --offset-only, shifted by the measured offset).
 
 As with the wavelength axis calibration, promotion is a separate, explicit step: the analysis
 writes a report, and a person decides. The master file is backed up first
@@ -64,8 +64,9 @@ def apply_proposed_calibration(proposed, master_path, backup_directory, report_d
             'history_path': history_path, 'applied_at': applied_at}
 
 
-def apply_g2_offset(proposed, master_path, backup_directory, report_directory):
-    """Back up the master file, write the shifted manual_g2 entries, append to the history.
+def apply_g2_proposal(proposed, master_path, backup_directory, report_directory):
+    """Back up the master file, write the proposed manual_g2 entries (a pairing line or a
+    constant offset, g2_analysis.py), append to the history.
     Returns {'master_path', 'backup_path', 'history_path', 'applied_at'}."""
     history_path = _history_path(master_path)
     with open(master_path) as master_file:
@@ -79,7 +80,11 @@ def apply_g2_offset(proposed, master_path, backup_directory, report_directory):
     applied_at = _append_history(history_path, {
         'kind': f'g2 pinhole ({proposed.pinhole})',
         'report_directory': repository_relative_path(report_directory),
-        'g2_offset_steps': proposed.offset_steps,
+        'method': proposed.method,
+        **({'g2_offset_steps': proposed.offset_steps} if proposed.method == 'offset' else
+           {'pairing': {'slope': proposed.slope, 'intercept': proposed.intercept,
+                        'residuals_steps': list(proposed.residuals_steps)}}),
+        'g2_change_at_centres_steps': list(proposed.changes_at_centres_steps),
         'centres_nm': list(proposed.centres_nm),
         'previous': previous,
         'applied': {'manual_g2': master['manual_g2']},

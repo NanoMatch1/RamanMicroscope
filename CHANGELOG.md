@@ -12,6 +12,17 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Wavelength axis calibration in bench sessions (2026-12-09)
+
+- With a bench session open, `speccal` saves its line walks to the session's `data/line_walks/`
+  (committed with the session) and `speccalfit`, `speccalapply`, `speccalzero` and
+  `speccalexport` their reports to `output/wavelength_axis_fit/`; a fit's report has a copy of
+  the master it started from beside it (`<report name>_master_used.json`). Without a session,
+  `data/calibration_line_walks/` and `data/calibration_fit_reports/` as before (DECISIONS §9).
+- `python -m wavelength_calibration fit --session <name>` fits the session's walks
+  (`--runs <time> ...` picks some) and reports into the session.
+- `session end` lists the session's line walks in the README skeleton.
+
 ## Bench sessions and frame identity (2026-12-09)
 
 - `session start <what>` / `session end` in the application: a bench session folder in
@@ -29,6 +40,23 @@ fixes.
   running (restart the application after a pull).
 - `bundle` is unchanged, for runs taken without a session; its helpers moved to
   `bench_session/`.
+
+
+## fit-g2 proposes g2's pairing with g1, not one offset (2026-12-14)
+
+DECISIONS §10; notebook RAM-F11s.
+
+- `python -m filter_calibration fit-g2` fits the aligned g2 count against g1's count as a straight
+  line over the stage 2 entrance scans and proposes it: wl_to_g2 = slope * wl_to_g1 + intercept.
+  `--apply` writes it (history entries now carry `method`). It needs three or more centres; with
+  fewer the constant offset is proposed and the report says why.
+- New gate `pairing line fit`: warns when the line misses a centre by more than 1 step, fails
+  above 2. `offsets agree between centres` still warns when the pairing in use is wrong.
+- `--offset-only` proposes the old constant offset instead. The report shows both proposals and
+  marks the one `--apply` would write; results.json format `stage1_g2_pinhole/2` adds
+  `proposals`, `proposal_asked_for` and `pairing_not_proposed`.
+- The band row is no longer described as a readout of g2 (it barely moves with g2, RAM-F11s):
+  docstrings, report column "row at centre", plot titles.
 
 
 ## `plan`'s default centres stop at 920 nm (2026-12-08)

@@ -10,10 +10,10 @@ the master calibration stores it), and wl_to_g1 its inverse, fitted the other wa
 laser spot sits a fixed g1 angle from the edge, so the offset for laser work is one constant in
 counts, set afterwards with 'referencegratings' (lab-notebook RAM-F5).
 
-g2 keeps following g1. On 2026-11-18, with g2 moved by the master calibration's ratio d g2 / d g1
-at each centre, the band moved only 0.045 rows per g1 step: the master pairing is right to about
-1-1.5 % (RAM-F5). So the proposed g2 keeps that pairing: at each wavelength it moves by the same
-ratio times the change in g1, wl_to_g2_new = wl_to_g2 + ratio * (wl_to_g1_new - wl_to_g1).
+g2 keeps following g1 at the pairing in use: at each wavelength the proposed g2 moves by the
+master's ratio d g2 / d g1 times the change in g1, wl_to_g2_new = wl_to_g2 + ratio *
+(wl_to_g1_new - wl_to_g1). The edge session cannot check that pairing (the band's row barely
+moves with g2, RAM-F11s); the g2 aperture scan measures it (fit-g2, g2_analysis.py).
 
 Every edge is read on the axis saved with its frame and corrected by the Ar-Hg axis reference
 taken at the same TRIAX position, when the session has one (axis_reference.py).

@@ -150,6 +150,19 @@ def new_fit_report_path(report_directory, report_prefix='wavelength_axis_fit', n
     return new_timestamped_path(report_directory, report_prefix, '.txt', now=now)
 
 
+MASTER_COPY_ENDING = '_master_used.json'
+
+
+def keep_master_beside_report(master_path, report_path):
+    """Copy the master calibration a fit started from to '<report name>_master_used.json'
+    beside its report, so a bench session's report re-runs after the master has changed
+    (DECISIONS section 9). Call it before an apply overwrites the master. Returns the copy's
+    path."""
+    copy_path = os.path.splitext(report_path)[0] + MASTER_COPY_ENDING
+    shutil.copy2(master_path, copy_path)
+    return copy_path
+
+
 def write_fit_report(report_path, outcome, line_walk_paths, master_path=None, backup_path=None,
                      command_line=None):
     """
