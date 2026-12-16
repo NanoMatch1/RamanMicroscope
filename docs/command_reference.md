@@ -2,7 +2,7 @@
 
 _Generated from the command docstrings by `tools/build_command_reference.py`; do not edit by hand. Change the docstring and re-run the script._
 
-_Built from git 9ec170b on feature/bench-sessions._
+_Built from git 3f3c39d on feature/bench-sessions._
 
 Type a command and its arguments at the prompt, separated by spaces, e.g. `st 800`. `help` prints the same text; `exit` closes the camera and quits.
 
@@ -1165,7 +1165,7 @@ from the repository root.
     python -m filter_calibration fit data/runfile_logs/stage1_*_20261201_*.txt
         analyses the edge session those run logs recorded (here, every stage 1 run of
         2026-12-01): report, results.json and plots in
-        data/filter_calibration_reports/stage1_edge_<time>/
+        data/filter_calibration_reports/stage1_edge_<time>/ (stage2_edge_<time>/ for stage 2)
     python -m filter_calibration fit <logs> --apply
         also writes the proposed g1 and g2 entries into the master calibration (backed up first),
         and refuses if a gate check fails
