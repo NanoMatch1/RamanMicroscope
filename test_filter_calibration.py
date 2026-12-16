@@ -982,23 +982,45 @@ def pairing_bench(pairing=TRUE_PAIRING, curvature_per_step_squared=0.0, **overri
     return SimulatedFilterBench(**settings)
 
 
+WRONG_PAIRING_IN_USE = (-0.95, -4.0)
+
+
+def master_with_wrong_pairing(workspace):
+    """The repository master with its g2 entries replaced by a planted pairing line that differs
+    from TRUE_PAIRING (about -14 steps at 760 nm to +12 at 920), so the known answer does not
+    depend on how wrong the committed calibration happens to be. Also written to the workspace,
+    for the command line. Returns (master, path)."""
+    master = load_master()
+    slope, intercept = WRONG_PAIRING_IN_USE
+    wl_to_g2 = slope * np.array(master['manual_g1']['wl_to_g1'], dtype=float)
+    wl_to_g2[-1] += intercept
+    wavelengths = np.linspace(680.0, 960.0, 50)
+    master['manual_g2'] = {
+        'wl_to_g2': [float(value) for value in wl_to_g2],
+        'g2_to_wl': [float(value) for value in
+                     np.polyfit(np.polyval(wl_to_g2, wavelengths), wavelengths, 4)]}
+    master_path = os.path.join(workspace['calibration'], 'master.json')
+    with open(master_path, 'w') as master_file:
+        json.dump(master, master_file, indent=4)
+    return master, master_path
+
+
 def test_g2_pairing_known_answer_recovers_the_planted_line_and_a_rescan_reads_zero(workspace):
     """Known answer (DECISIONS §10): a planted straight pairing that differs from the master's
     curved one. fit-g2 proposes the line, the gates pass apart from the warning that the pairing
     in use is wrong, --apply writes it, and on a rescan with the new master the g2 that sg sets
     centres the beam at every centre (the constant offset would leave the ends ~9 steps out)."""
-    master_copy = os.path.join(workspace['calibration'], 'master.json')
-    shutil.copy(MASTER_PATH, master_copy)
-    log = play_g2_scans(workspace, pairing_bench(), centres=PAIRING_CENTRES,
+    master_in_use, master_copy = master_with_wrong_pairing(workspace)
+    log = play_g2_scans(workspace, pairing_bench(), master=master_in_use, centres=PAIRING_CENTRES,
                         half_range_steps=PAIRING_SCAN_HALF_RANGE)
-    analysis = analyse_g2(workspace, [log])
+    analysis = analyse_g2(workspace, [log], master=master_in_use)
     pairing = analysis.proposed
     assert pairing is analysis.proposed_pairing
     assert abs(pairing.slope - TRUE_PAIRING[0]) < 0.003, pairing.slope
     assert abs(pairing.intercept - TRUE_PAIRING[1]) < 0.3, pairing.intercept
     assert pairing.largest_residual_steps < 0.3
     offset_spread = analysis.proposed_offset.spread_steps
-    assert offset_spread > 20, offset_spread      # the master's pairing is planted wrong
+    assert offset_spread > 20, offset_spread      # the pairing in use is planted wrong
     results = verdicts(run_g2_checks(analysis))
     assert results['pairing line fit'] == PASS
     assert results['offsets agree between centres'] == WARN
@@ -1030,8 +1052,8 @@ def test_g2_pairing_known_answer_recovers_the_planted_line_and_a_rescan_reads_ze
                                                   half_range_steps=PAIRING_SCAN_HALF_RANGE,
                                                   log_name='g2_again.txt')], master=applied)
     # What sg now does: the g2 it sets (the scan's offset-0 frame) centres the beam, to within
-    # the rounding of both counts. (The reported offsets read against g1_to_wl, whose separately
-    # fitted inverse misses wl_to_g1 by 0.9 g1 steps at 920 nm in this master, so they are not
+    # the rounding of both counts. (The reported offsets read against g1_to_wl, a separately
+    # fitted inverse that can miss wl_to_g1 near the ends of the walk (#40), so they are not
     # the measure here.)
     for scan in rescan.scans:
         [sg_record] = [record for record in scan.records
@@ -1053,11 +1075,11 @@ def test_g2_pairing_needs_three_centres_and_proposes_the_offset_with_fewer(works
 def test_g2_pairing_line_gate_fails_a_pairing_that_is_not_a_line_and_apply_refuses(workspace):
     """A planted curved pairing (quadratic in g1's count): the line misses the centres by more
     than 2 steps, the gate fails, and --apply leaves the master alone."""
-    master_copy = os.path.join(workspace['calibration'], 'master.json')
-    shutil.copy(MASTER_PATH, master_copy)
+    master_in_use, master_copy = master_with_wrong_pairing(workspace)
     log = play_g2_scans(workspace, pairing_bench(curvature_per_step_squared=1.5e-4),
-                        centres=PAIRING_CENTRES, half_range_steps=PAIRING_SCAN_HALF_RANGE)
-    analysis = analyse_g2(workspace, [log])
+                        master=master_in_use, centres=PAIRING_CENTRES,
+                        half_range_steps=PAIRING_SCAN_HALF_RANGE)
+    analysis = analyse_g2(workspace, [log], master=master_in_use)
     assert analysis.proposed.largest_residual_steps > 2.0
     assert verdicts(run_g2_checks(analysis))['pairing line fit'] == FAIL
     filter_calibration_main(['fit-g2', log, '--data-directory', workspace['data'],
@@ -1065,7 +1087,7 @@ def test_g2_pairing_line_gate_fails_a_pairing_that_is_not_a_line_and_apply_refus
                              '--master', master_copy,
                              '--backup-directory', os.path.join(workspace['calibration'], 'b')])
     with open(master_copy) as master_file:
-        assert json.load(master_file) == load_master(), "a failed gate must leave the master alone"
+        assert json.load(master_file) == master_in_use, "a failed gate must leave the master alone"
 
 
 def test_g2_gates_fail_on_another_g1_calibration_and_a_window_off_the_scan(workspace):
