@@ -15,7 +15,7 @@ from the repository root.
     python -m filter_calibration fit data/runfile_logs/stage1_*_20261201_*.txt
         analyses the edge session those run logs recorded (here, every stage 1 run of
         2026-12-01): report, results.json and plots in
-        data/filter_calibration_reports/stage1_edge_<time>/
+        data/filter_calibration_reports/stage1_edge_<time>/ (stage2_edge_<time>/ for stage 2)
     python -m filter_calibration fit <logs> --apply
         also writes the proposed g1 and g2 entries into the master calibration (backed up first),
         and refuses if a gate check fails
@@ -349,7 +349,8 @@ def fit_and_report(arguments, choose_manual_selections=None):
     session_analysis = analyse_session(found, master, settings,
                                        manual_selections=manual_selections)
     check_results = run_edge_checks(session_analysis)
-    report_directory = new_report_directory(report_parent)
+    report_directory = new_report_directory(report_parent,
+                                            prefix=f'{session_analysis.stage.name}_edge')
     keep_master_copy(arguments, report_directory, arguments.master)
     provenance_record = provenance(session_analysis, command_line_text('filter_calibration'), arguments.master)
     applied = None

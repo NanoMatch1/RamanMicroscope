@@ -30,7 +30,9 @@ from .manual_review import selections_document, write_selections
 REPOSITORY_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def new_report_directory(parent_directory, now=None, prefix='stage1_edge'):
+def new_report_directory(parent_directory, prefix, now=None):
+    """A new folder <prefix>_<time> under parent_directory. The prefix names the stage and
+    the analysis ('stage2_edge', 'stage1_g2'), so it has no default."""
     now = now or datetime.datetime.now()
     directory = os.path.join(parent_directory, now.strftime(f'{prefix}_%Y%m%d_%H%M%S'))
     os.makedirs(directory, exist_ok=True)

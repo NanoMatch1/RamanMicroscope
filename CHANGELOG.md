@@ -12,6 +12,12 @@ tracked config (#7), TRIAX drive not a low-order polynomial (#3), `triaxsigma` (
 mercury vs argon offset (#4). A dated section below says which issue a change
 fixes.
 
+## Stage 2 edge fit reports named for their stage (2026-12-16)
+
+- `fit` on a stage 2 session wrote its report folder as `stage1_edge_<time>/` (the report inside
+  was stage 2's). It is now `stage2_edge_<time>/`; stage 1 is unchanged. Reports already written
+  keep their names.
+
 ## Wavelength axis calibration in bench sessions (2026-12-09)
 
 - With a bench session open, `speccal` saves its line walks to the session's `data/line_walks/`

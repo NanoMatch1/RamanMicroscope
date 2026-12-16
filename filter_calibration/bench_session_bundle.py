@@ -14,7 +14,7 @@ raman-notebook repository, built to that repository's conventions (its bench_ses
                                     the master calibration the runs used: the file whose SHA-256
                                     the run logs' headers record, from calibration/ or its backups
     data/run_logs.txt               the run logs of the session's fit, one per line
-    output/calibration_fit/stage1_edge_<time>/
+    output/calibration_fit/stage<n>_edge_<time>/
                                     the fit (`python -m filter_calibration fit`, run on the
                                     bundled copy, never applied), with console.txt
     README.md                       a skeleton in the conventions' order, to be written

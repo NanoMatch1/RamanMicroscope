@@ -229,8 +229,8 @@ The report goes into the session's `output/calibration_fit/`. Runs taken without
 `fit data/runfile_logs/stage1_*_<YYYYMMDD>_*.txt` (every stage 1 run of that day).
 
 **Reading the result.** The report folder is the session's
-`output/calibration_fit/stage1_edge_<time>/` (without a session,
-`data/filter_calibration_reports/stage1_edge_<time>/`).
+`output/calibration_fit/stage1_edge_<time>/` (`stage2_edge_<time>/` for stage 2; without a
+session, under `data/filter_calibration_reports/`).
 Read the gates first. The calibration plot shows each run's residuals against the fit: the walk,
 single steps and repeatability should all lie on it. The full list of what the report holds is
 in section 5 of the stage 1 edge guide.

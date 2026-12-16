@@ -1942,7 +1942,8 @@ def test_a_simulated_stage_2_session_recovers_the_planted_g3_calibration(workspa
 
     assert filter_calibration_main(['fit', *logs, '--data-directory', workspace['data'],
                                     '--report-directory', workspace['reports']]) == 0
-    report = glob.glob(os.path.join(workspace['reports'], '*'))[0]
+    [report] = glob.glob(os.path.join(workspace['reports'], '*'))
+    assert os.path.basename(report).startswith('stage2_edge_')     # the folder names its stage
     with open(os.path.join(report, 'results.json')) as results_file:
         saved = json.load(results_file)
     assert saved['format'] == 'stage2_edge_calibration/1'
